@@ -1,0 +1,14 @@
+# ai-instructions lock v1
+version=2.0.0
+source=git@github.com:georgejrdev/ai-instructions.git
+installed_at=2026-11-30T23:16:01Z
+b13e729c03a86719a8a727e8288e45067dde5ad1f852bef2e8cf77bed9092864  core/LICENSE.md
+82e76c8fe401ce4c65d2dca8c3d399b3b8c7f56effbd425404994e9feade5f43  core/README.md
+0b695f0c874b04bbe44bb321321447def0c26ddd5db9487cb6cf8de305f2017b  core/change-control.md
+fa3c3de54b11baf3011c7308fc42598345f1fce090569d869a1afe9ebabc0f77  core/ci-cd.md
+2e92cbb8490368badf75314a6d0ab8f88f50aa133cc9cbe38cd50663e775aac4  core/commits-and-branches.md
+7f211485848adca9a433a8eb115228e47a57246b14dc2919596bf6686001760b  core/design.md
+199658133ff97c48bd5c45ee2c020f6a4be316b12ec46cd1f8b25e05876b2494  core/documentation.md
+411665e213ca175b36b66002df345d114bd39c9e26123ef5e4e305aa07b2d704  core/environment.md
+f7f43f05f51810b1494c24789c4c9c5dbf85288ed17cc911ecc9548905d31480  core/licensing.md
+2496626bb4ce762d715259583d2f50adee67229cb1bf7cf00de1bf0a44af79bb  core/written-tests.md
