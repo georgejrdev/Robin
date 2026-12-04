@@ -1,0 +1,12 @@
+[package]
+name = "robin-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Robin's terminal user interface."
+
+[dependencies]
+crossterm = "=0.29.0"
+ratatui = "=0.30.2"
+robin-core.workspace = true
+signal-hook = "=0.3.18"

@@ -1,0 +1,475 @@
+# Robin — Specification
+
+**Status:** approved
+**Approved:** 2026-12-02 (revision 2; revision 1 on 2026-12-01)
+**Last updated:** 2026-12-03
+
+## 1. Problem
+
+Working in a repository from a terminal means juggling panes that never see each other: a file browser, an editor, a translator in a browser tab, a git client, and a system monitor. The information that matters — what changed on disk, what the diff is, what the branch is, what the machine is doing — is scattered across tools that each cost a context switch.
+
+Robin puts those surfaces in one terminal window: the repository on the left, the files under watch in the middle, git and machine state on the right, and a translator and a diff overlay that open over the whole thing without leaving the keyboard.
+
+**Design reference:** [Robin — Figma](https://www.figma.com/design/5GWJWOfktSgpkHQHehPTuf/Robin?node-id=0-1) (8 frames, 1280×832) — a guide, not a contract (D70).
+
+## 2. Users and use cases
+
+| User | Situation | Must accomplish |
+| --- | --- | --- |
+| Developer working in a repository (primary) | Terminal open inside a git repository, files changing on disk while a task is in progress | See what changed, open it, read the diff, translate a piece of text, keep git and machine context visible |
+| Developer reviewing someone else's change (secondary) | A branch or working tree changed; needs to read the diff | Open the changed file, read added/removed lines, confirm nothing unexpected changed |
+
+Primary environment: Linux, a modern truecolor terminal, a local git repository.
+
+## 3. Goals
+
+- One terminal surface covers *find → watch → open → diff → translate → copy* without leaving the app.
+- The watched-file list updates on its own when a file changes on disk.
+- Git status and git log are visible as context, read-only, never a source of accidental writes.
+- The app starts fast enough to feel like a shell command, not an application.
+
+## 4. Non-goals
+
+- Not a text editor: Robin never modifies file content in v1.
+- Not a git client: git panes display output; no staging, committing, branching, pushing, or history rewriting.
+- No interactive drill-down or "creative actions" in the git panes (no diff-by-commit, no file history navigation) in v1.
+- No cloud service, account system, sync, or shared translation memory operated by Robin.
+- No plugin platform, no project scaffolding, no CI integration.
+- No multi-user, multi-tenant, or remote-repository mode.
+- No mobile, web, or GUI build.
+- No file parsing: v1 does not understand keys, values, or any file format.
+
+## 5. Scope
+
+### MVP
+
+| Pane | Key | Content |
+| --- | --- | --- |
+| File tree | `[1]` | Repository tree, expand/collapse, open a file |
+| Watched files | `[2]` | **Every file** under the watched folder, live-updating, `[A]` re-points the watched root |
+| Tools | `[3]` | `[A] Translator` active; `[B]`–`[E]` visible as disabled future options |
+| Git status | `[4]` | `git status --short --branch` output, read-only |
+| Git log | `[5]` | `git log --oneline -n 50` output, read-only |
+| System monitor | — (no key) | CPU / GPU / RAM readout, no interaction |
+| Diff overlay | `ESC` to close | Full-screen view of one text file, added lines with faint green background and `+`, removed lines with faint red background and `-` |
+| Translator modal | `ESC` to close | `[1] Original` input, `[2] Result` output, `[S] Source: English`, `[T] Target: Portuguese (Brazilian)`, `[V] Paste here`, `[C] Copy all`, active engine shown |
+| Language list | `ESC` to close | Overlay opened by `[S]` or `[T]`; lists all **159** languages reported by `trans -list-all`, each shown as `Portuguese (Brazilian) (pt-BR)`; type to filter, `j`/`k`/arrows to move, `Enter` selects, `ESC` keeps the previous value; anchored below the modal's header row, at most modal height − 4 rows, with a vertical scrollbar whenever the filtered set does not fit |
+
+### Later
+
+- Tools `[B]`–`[E]` (undefined in the design; explicitly deferred).
+- Any write-back of translated text into files.
+- macOS support, if the primary user ever needs it.
+- Any file-format awareness (keys/values), if a future tool needs it.
+
+## 6. Functional requirements
+
+| ID | Requirement | Priority |
+| --- | --- | --- |
+| R1 | Open in the current working directory's git repository and show its tree in `[1]` | must |
+| R2 | List **all files** under the watched folder in `[2]`, regardless of extension | must |
+| R3 | Update `[2]` when a file under the watched folder is created, changed, or removed | must |
+| R4 | `[A]` in `[2]` re-points the watched folder at runtime | must |
+| R5 | Open the diff overlay for the selected file | must |
+| R6 | Show `git status --short --branch` and current branch in `[4]` | must |
+| R7 | Show `git log --oneline -n 50` in `[5]` | must |
+| R8 | Show CPU, GPU, and RAM usage, refreshed periodically, with no interaction | must |
+| R9 | `[A] Translator` opens a modal with an input and an output region | must |
+| R10 | Paste into the input (`[V] Paste here`) and copy the whole result (`[C] Copy all`) via the OS clipboard | must |
+| R11 | Translate the input by invoking `translate-shell` (`trans`) and show the result | must |
+| R12 | `ESC` closes the diff overlay and the translator modal, returning focus to the home screen | must |
+| R13 | Every action in the design is reachable by keyboard alone | must |
+| R14 | Git panes never mutate the repository | must |
+| R15 | Convert `trans` failures (rate limiting, timeout, missing binary, empty output) into a visible in-modal state, never a crash or a hang | must |
+| R16 | Show the active translation engine in the translator modal and allow the engine to be overridden in configuration | must |
+| R17 | Never persist translated content to disk, logs, or crash reports | must |
+| R18 | Provide independent source (`[S]`) and target (`[T]`) language selectors in the translator modal, each opening a language list; changing either arms the next translation with that pair | must |
+| R19 | List binary or undecodable files in `[2]` but show an explicit "not text" state instead of a diff | should |
+| R20 | Sanitize all externally sourced text (file names, git output, diff content, `trans` output) so control characters cannot reach the terminal | must |
+| R21 | Enforce size caps: diff ≤ 2 MiB and ≤ 20 000 lines, git output ≤ 1 MiB; beyond either, show a "too large" state instead of truncating silently | must |
+| R22 | Render seven named error states (not a repo, empty folder, watch limit, `trans` missing, rate limited, timeout, clipboard unavailable), each with cause and next action | must |
+| R23 | Offer the complete set of **159** languages reported by `trans -list-all` (Appendix A), displayed by English name with the code as the value passed to `trans` | must |
+| R24 | Invoke `trans` in brief mode (`-b`) on every call; never parse its default verbose output | must |
+| R25 | Size the language list from the translator modal — maximum height is the modal height minus 4 rows — never from a fixed design height | must |
+| R26 | Draw a vertical scrollbar in the language list whose thumb reflects the filtered set whenever it exceeds the visible rows | must |
+
+## 7. Non-functional requirements
+
+- **Startup:** cold start to first frame ≤ 150 ms on a warm filesystem.
+- **Watch latency:** a change on disk is visible in `[2]` within 300 ms.
+- **Footprint:** idle CPU ≤ 2% of one core; resident memory ≤ 150 MB.
+- **Scale:** correct behavior on repositories up to 50 000 files; the tree must not block on full traversal.
+- **Rendering:** truecolor when available; correct layout at ≥ 120×40 cells; usable (degraded, no truncation of key hints) at 80×24.
+- **Offline:** every pane except translation works with no network; translation failure is shown as a state, never as a crash or a hang.
+- **External dependency:** translation requires `translate-shell` (`trans`) on `PATH`, which itself needs `gawk` ≥ 4.0 and `bash` or `zsh`. Robin detects it at startup and reports a missing capability instead of failing at first use.
+- **Engine behavior:** `trans` is **verbose by default**; every invocation passes `-b` (brief). A call without `-b` is a defect, because the verbose block would break the one-block `[2] Result` panel.
+- **Engine reach:** `trans` reaches Google by default, which is intermittently rate limited; the adapter must support an engine override and a bounded total timeout.
+- **Languages:** the selector offers the **159** languages of `trans -list-all` (Appendix A), embedded at build time from a committed fixture. Robin never runs `trans -list-all` at runtime; a language is always passed to `trans` by code (`-s <code>` / `-t <code>`).
+- **Language overlay sizing:** the list is sized by the modal, not by the design's fixed box. `max_height = modal_height − 4 rows` (the 64 design-px inset at the design's 16-px cell pitch), floored at 5 visible rows; if the modal itself is shorter than 9 rows, the overlay fills it and still scrolls. The cap is a **maximum, not a target**: the list is anchored immediately below the modal's header row so that the `[1]`/`[2]`/`[S]`/`[V]`/`[C]`/`[T]` labels stay visible, and it takes the smaller of the cap and the space the anchor leaves. The overlay's own header and scrollbar are never clipped. A vertical scrollbar is drawn inside the overlay's right edge whenever the filtered set exceeds the visible rows.
+- **Layout:** must run inside tmux; see Rendering for size guarantees.
+- **Privacy:** translated text is never written to disk or to logs; the engine in use is always visible in the modal.
+- **Platform:** Linux only (X11 and Wayland). macOS is buildable but untested; Windows native is out of scope.
+- **Exit:** `q` exits **0**; `Ctrl-C` exits **130**; a panic exits **101** after restoring the terminal; an unrecoverable startup error exits **1** with a one-line message; a usage error exits **2**. Runtime failures after the first frame never exit.
+- **Terminal safety:** a panic hook and SIGINT/SIGTERM/`Ctrl-Z`/`SIGCONT` handlers restore the screen, cursor, and raw mode on every exit path.
+- **Logging:** `$XDG_STATE_HOME/robin/robin.log`, plain text, `warn` by default (`ROBIN_LOG` to raise), rotate at 1 MiB keeping 3 files; never contents or translated text.
+- **Telemetry:** none. The only network operation is the translation the user asked for.
+- **Diagnostics:** `robin --diagnostics` prints version, config path, engine, `trans`/`gawk`/`git` presence, the embedded language count and whether it matches the installed `trans -list-all` (count only), terminal capabilities, clipboard backend, and watch-root status — never file contents.
+- **Packaging:** release tarball with binary, `README.md`, and `LICENSE`; `cargo install` for developers; distro packages deferred.
+- **Versioning:** SemVer from `0.1.0`; version from `Cargo.toml`; releases only on annotated `v*` tags; no self-updater.
+- **Config compatibility:** `version = 1`; unknown keys warn, never fail; read once at startup, no hot reload.
+
+## 8. Acceptance criteria
+
+- [ ] AC-1: Launching Robin in a git repository renders the six home panes with the keys `[1] [2] [3] [4] [5]` and an unkeyed system monitor, matching the Figma home frame's structure.
+- [ ] AC-2: Creating a file of any extension under the watched folder makes it appear in `[2]` within 300 ms without user action.
+- [ ] AC-3: Editing a watched file moves it to the top of `[2]` within 300 ms.
+- [ ] AC-4: Pressing `[A]` in `[2]` and entering a new path re-points the watcher; the list reflects only the new folder.
+- [ ] AC-5: Opening a modified text file shows added lines with a green background and `+` and removed lines with a red background and `-`; `ESC` returns to home.
+- [ ] AC-6: `[4]` shows the same branch name as `git rev-parse --abbrev-ref HEAD` and the same entries as `git status --short` at launch.
+- [ ] AC-7: `[5]` shows the same first 50 lines as `git log --oneline -n 50` at launch.
+- [ ] AC-8: The system monitor shows non-zero CPU and RAM figures that change between two refreshes 2 s apart.
+- [ ] AC-9: `[A] Translator` opens the modal; text pasted with `[V] Paste here` appears in `[1] Original`; `[C] Copy all` places the result on the OS clipboard (verified by pasting into another program).
+- [ ] AC-10: With the network disabled, the translator shows a visible failure state within 10 s and the app remains responsive.
+- [ ] AC-11: At 80×24 the app renders without panic and without overlapping panes.
+- [ ] AC-12: Running the app against a repository, then inspecting `git status`, shows no modification made by Robin.
+- [ ] AC-13: Every interactive element is reachable with the keyboard alone; no mouse is required.
+- [ ] AC-14: The translator modal displays the engine in use; setting a different engine in configuration changes what the modal reports, verified against a stub `trans` on `PATH`.
+- [ ] AC-15: After a translation, no file under the config, state, or cache directories contains the translated text.
+- [ ] AC-16: Changing the source and target selectors changes the `-s` and `-t` arguments Robin passes to `trans`, verified against a stub `trans` that records its argv.
+- [ ] AC-17: Selecting a binary file in `[2]` and opening it shows a "not text" state; the app does not render mojibake or panic.
+- [ ] AC-18: A file whose name contains `ESC ]0;x BEL` is displayed literally in `[1]` and `[2]`; the terminal title does not change, verified by an assertion on the rendered buffer.
+- [ ] AC-19: Opening a 3 MiB file shows the "too large" state; resident memory stays within the 150 MB budget.
+- [ ] AC-20: With `trans` removed from `PATH`, the translator modal shows the "missing dependency" state naming `translate-shell`, and every other pane keeps working.
+- [ ] AC-21: `Ctrl-C` exits with status **130** and leaves the terminal with echo enabled and the cursor visible; `q` exits with **0**.
+- [ ] AC-22: `robin --diagnostics` exits 0, prints the version and the detected `trans` state, and prints no file contents.
+- [ ] AC-23: Pressing `[S]` or `[T]` opens the language list; `ESC` closes it without changing the value; selecting an entry updates that selector's header and the next invocation's argv.
+- [ ] AC-24: The embedded language table is set-equal to the committed `trans -list-all` fixture: 159 codes, and each entry's display name matches the fixture's English name.
+- [ ] AC-25: With "Portuguese (Brazilian)" selected as target, a translation passes `-t pt-BR` to `trans`, verified against a stub that records argv.
+- [ ] AC-26: Every invocation recorded by the stub contains `-b`, and `[2] Result` shows only the translated text — no source line, no pronunciation, no alternatives block.
+- [ ] AC-27: Typing `braz` in the language list narrows it to `Portuguese (Brazilian)`; `ESC` closes the list and leaves the previous value unchanged.
+- [ ] AC-28: A config containing an unknown code (`target_language = "xx"`) starts Robin with a visible warning, falls back to `pt-BR`, and never fails to launch.
+- [ ] AC-29: At 120×40 the language list's height is the smaller of (modal height − 4 rows) and the space below the modal's header row; the modal's `[2] - Result` and `[T]` labels stay visible while the list is open; at 80×24 the list stays inside the modal with neither its own header nor its scrollbar clipped.
+- [ ] AC-30: With 159 entries and no filter, the scrollbar thumb is visible and proportional to visible/total; `End` scrolls to `Zulu` and the thumb reaches the bottom; filtering to 3 entries hides the scrollbar.
+- [ ] AC-31: With `--watch` pointing at a different git repository, selecting a modified file in `[2]` and pressing `d` shows that file's working-tree diff, not the "outside the repository" state; a file outside every repository still shows that state.
+
+## 9. Constraints
+
+- **Repository rules (inherited, non-negotiable):** AGPL-3.0-or-later; written tests required; CI gate; `docs/design/DESIGN.md` for SOLID deviations; `docs/spec` as the source of truth for scope.
+- **Platform:** Linux only, first-class (X11 and Wayland); correct in tmux.
+- **Distribution:** one self-contained binary **plus** the external `translate-shell` and its `gawk` requirement, detected at startup.
+- **Performance:** cold start ≤ 150 ms; watch latency ≤ 300 ms; idle CPU ≤ 2%; RSS ≤ 150 MB; correct on 50 000-file repositories.
+- **Team:** one developer with AI agents; written ACs and golden-file tests carry the specification.
+- **Ownership:** the user owns the repository; Robin writes nothing into it.
+- **No backend operated by Robin:** translation is delegated to the local `translate-shell` CLI, which calls a public engine; Robin stores no keys and runs no service.
+- **Deadline:** none. The acceptance criteria in §8 are the schedule.
+- **Design:** Figma file `5GWJWOfktSgpkHQHehPTuf` is a visual guide; this document is the authority. Where the two disagree, the spec wins and the design is corrected afterwards (D70).
+- **Stack:** Rust (current stable, edition 2024) + Ratatui 0.30.2 + crossterm 0.29.0; workspace of four crates: `core` (domain + ports, no I/O), `adapters`, `tui`, `robin` (composition).
+- **Concurrency:** threads with one `mpsc` channel into the UI loop; no async runtime.
+- **Build target:** `x86_64-unknown-linux-gnu` (glibc); musl static deferred.
+- **Language table:** generated from a committed `trans -list-all` fixture by a checked-in generator; regenerating is a reviewable diff, and CI asserts the checked-in table equals the fixture (AC-24). No language data is typed by hand.
+
+## 10. Decisions
+
+| # | Decision | Rationale |
+| --- | --- | --- |
+| D1 | Depth: MVP, 7 rounds (0–5, 7) | Single-user tool, but with filesystem watching, git, system metrics, and an external CLI |
+| D2 | Product: terminal workbench over a repository, with a translator and a diff viewer | The design's panes are file-centric; translation is one tool, not the whole product |
+| D3 | Primary user: developer inside the repository on Linux | The design is keyboard-first and terminal-native |
+| D4 | Core loop: watched folder → changed file → open → diff/translate → copy | The smallest loop that uses every pane |
+| D5 | `[2]` lists **all files** under a watched folder; `[A]` re-points the root | User correction: `.lang` was a placeholder; Robin processes every file in the selected folder |
+| D6 | Git panes are read-only display; no drill-down, no actions | The product must not become a git client |
+| D7 | MVP pane set as in §5; `[B]`–`[E]` are placeholders | Smallest slice that still matches the home frame |
+| D8 | Structure and key hints follow the design where it specifies them; the spec wins on any conflict (D70). Colors and type follow the terminal theme | A TUI cannot render the design's wallpaper; only the terminal can be translucent |
+| D9 | Git log pane is `[5]`, not `[6]` | Numbering error in the design, corrected in Figma on 2026-11-30 (7 labels, 7 frames) |
+| D10 | No app-rendered wallpaper or image background | Only Kitty/sixel terminals show in-grid images; not a v1 requirement |
+| D11 | Translation is delegated to the local `translate-shell` (`trans`) CLI | User choice: free, no account, no key |
+| D12 | All **159** languages of `trans -list-all` (Appendix A), chosen through **two selectors** — `[S]` source, `[T]` target — each opening a language list, displayed by English name with the code as the value, defaulting to `en` and `pt-BR` | User correction: explicit source and destination selection; the selector modal is in the design (frame `4:6`); scope expanded on 2026-12-02 to the full list |
+| D13 | Network is required for translation only | Files, git, and metrics are local |
+| D14 | No deadline; acceptance criteria are the schedule | User: "No limit date" |
+| D15 | Success = no pane role is added, removed, renamed, or re-scoped after 3 weeks of daily use | User confirmed the reading of "the roles will be fully revamped" |
+| D16 | Linux only in v1; macOS buildable but untested | Clipboard and path work double for users who do not exist |
+| D17 | Layout correct at ≥ 120×40, usable at 80×24, tmux supported | Six panes below 80×24 cannot stay honest |
+| D18 | Performance budgets: 150 ms start, 300 ms watch, 2% idle CPU, 150 MB RSS, 50k files | Makes "feels like a command" testable |
+| D19 | Require `translate-shell` + `gawk` on `PATH`; detect and report at startup | Respects the chosen tool; vendoring would not remove the `gawk` dependency |
+| D20 | Rust + Ratatui 0.30.2 + crossterm 0.29.0 | Exact rendering assertions and 150 ms startup are the deciding criteria; Go is the fallback option |
+| D21 | Pin exact crate versions; upgrade deliberately with golden files re-baselined in the same commit | Ratatui is pre-1.0 and breaks on minor bumps |
+| D22 | Threads + `mpsc`, no async runtime | Four blocking sources do not justify a reactor; keeps `core` testable without I/O |
+| D23 | Git via subprocess with fixed argv and a 2 s timeout | The panes display output (D6); linking a git library would rebuild the excluded git client |
+| D24 | `notify` 9 + `notify-debouncer-full`, recursive, 200 ms debounce, all files except `.git` | Meets the 300 ms budget; no extension filter, per D5 |
+| D25 | `sysinfo` for CPU/RAM; `nvml-wrapper` for GPU, `n/a` when absent | No cross-vendor GPU data exists without vendor SDKs; a dash beats a lie |
+| D26 | `arboard` for clipboard | Only option with first-class Wayland; AC-9 depends on it |
+| D27 | TOML at `$XDG_CONFIG_HOME/robin/config.toml`; CLI > env > file > default | Readable, diffable, native to Linux users |
+| D28 | Four-crate workspace with `core` free of I/O | The repo's DIP rule becomes compiler-enforced |
+| D29 | `insta` snapshots on Ratatui `TestBackend`; stub `trans`; temp git repos; no network in CI | Makes AC-5, AC-10, AC-11, AC-14, AC-16 verifiable |
+| D30 | Ship glibc; defer musl static | `arboard`'s Linux backend needs X11/Wayland client libraries; static musl is unverified |
+| D31 | No file parsing in v1: files are bytes, diffed as text | `.lang` was a placeholder; a parser with no consumer is an abstraction without a boundary |
+| D32 | Diff comes from `git diff --no-color --no-ext-diff -- <path>`, rendered by Robin | The diff the user sees must be the diff they will commit |
+| D33 | Key `A` is pane-scoped, not global | The design attaches `[A]` labels to their pane, resolving the collision by placement |
+| D34 | `trans` is invoked with argv only (no shell), text on stdin, 10 s timeout | Removes quoting and injection; one result line matches `[2] Result` |
+| D35 | Paste replaces the input; copy copies the result only | A translation input is one unit of text |
+| D36 | No session persistence: config only | Fewer files that could hold translated content; AC-15 stays trivial |
+| D37 | Tree respects `.gitignore`, hides `.git`, does not follow symlinks, lazy-loads | Matches developer expectations and keeps 50k-file repos responsive |
+| D38 | The watched folder may be any absolute path; `.gitignore` filtering applies only inside the repo | Design places no restriction; files often live outside the code repo |
+| D39 | Unit on `core`; integration per adapter; headless TUI tests, no separate E2E harness | The four adapters are the touchpoints the repo rules target |
+| D40 | Explicit buffer assertions for colour/layout; one full-frame home snapshot | Repo prefers explicit assertions; snapshot edits need approval, so keep them few |
+| D41 | CI: locked build → fmt → clippy `-D warnings` → test + llvm-cov gate → release build → `cargo deny` | The repo's mandated order, plus licence/advisory checks for an AGPL-distributed binary |
+| D42 | Property tests over the diff parser instead of a fuzz target in v1 | Deterministic, CI-friendly, covers "malformed hunk must not panic" |
+| D43 | One audited sanitisation function strips C0/C1 controls (except `\n`, `\t`) from all external text | Terminal escape injection is the RCE of TUI applications |
+| D44 | 2 MiB / 20 000-line diff cap, 1 MiB git cap, NUL-byte binary detection, explicit "too large"/"not text" states | Silent truncation causes wrong reviews |
+| D45 | No secret handling in v1 | `trans` needs no key; secret management without a secret is pure risk |
+| D46 | Seven first-class error states with cause and next action | All are reachable in the first week of real use |
+| D47 | No colour-only meaning; glyph + text markers; visible focus; screen readers out of scope | A TUI cannot fix terminal accessibility but must not add colour-only semantics |
+| D48 | `scripts/budget.sh` with `hyperfine` on a 50k-file fixture; CI ceiling 400 ms / 600 ms, spec targets verified locally per release | Noisy CI runners would otherwise force the gate to be weakened |
+| D49 | Logs at `$XDG_STATE_HOME/robin/robin.log`, 1 MiB × 3, `warn` by default, never content | Enough for a bug report, nothing that breaks R17 |
+| D50 | Exit codes: `q`=0, Ctrl-C=130, panic=101, startup error=1, usage=2; terminal restored on every path | Scripts need honest statuses; a wedged terminal is the worst TUI failure |
+| D51 | No telemetry, no crash upload, no version check | The only network call should be the one the user asked for |
+| D52 | `--diagnostics` prints environment facts, never content | Removes most questions a bug report would need |
+| D53 | Release tarball + `cargo install`; no distro packages in v1 | One reproducible artifact, no premature packaging promises |
+| D54 | SemVer `0.1.0`, tags `v*`, immutable artifacts, version from `Cargo.toml` | Inherited release rules; auditable history |
+| D55 | Config `version = 1`, unknown keys warn, no hot reload | Cheap forward compatibility without a state machine |
+| D56 | Modal keys are `[V]` paste and `[C]` copy; `[A]` is never bound twice on one screen | The design bound `[A]` to both paste and copy; only one was reachable |
+| D57 | The `[2]` pane is named **Watched files** | It lists all files, not test files; the old label contradicted D5 |
+| D58 | The language list overlay is part of the MVP modal (design frame `4:6`) | User supplied the selector frame; the behaviour now has a visual reference |
+| D59 | The 159-language table is generated into the binary from a committed `trans -list-all` fixture; Robin never calls `trans -list-all` at runtime | A `bash`+`gawk` subprocess costs ~150–400 ms, which would consume the whole startup budget; the tool is frozen, so drift risk is low |
+| D60 | Every language displays as `<English name> (<code>)` — e.g. `Portuguese (Brazilian) (pt-BR)` — and the code is the value passed to `trans` | The user asked for a human-readable key over the tool's value; keeping the code visible makes a bug report unambiguous |
+| D61 | Native names are indexed for search but never rendered | Arabic, Hebrew, Urdu, Pashto, Persian, Sindhi, Uyghur and Yiddish reorder inside a cell grid; a scrambled row is worse than an English name |
+| D62 | The selected pair is session-only; the config file supplies the defaults | Robin writes nothing implicitly, and rewriting TOML would destroy the user's comments |
+| D63 | An unknown language code in config warns and falls back to the default | A typo in one key must not stop Robin from launching |
+| D64 | `trans` is always invoked with `-b`; a stub test asserts it | Verbose output breaks the one-block `[2] Result` panel and the 10 s timeout budget |
+| D65 | The overlay scrolls, opens scrolled to the current value, and keeps the selection visible | 159 entries do not fit in any terminal; opening at the top would hide the current choice |
+| D66 | Incremental, case- and diacritic-insensitive filter over code, English name, and native name | Typing three letters beats scrolling 159 rows |
+| D67 | Codes are offered exactly as `trans -list-all` reports them (`pt-BR`, `pt-PT`, `zh-CN`, `zh-TW`); short aliases such as `pt` are accepted in config only | One list, one value per language; the UI must not invent a code the tool never reported |
+| D68 | The language list's height is derived from the modal — `max_height = modal_height − 4 rows` (64 design-px at a 16-px cell pitch), floor 5 rows — anchored below the modal's header row so the panel labels stay visible, and never taken from the design's 432-px box | A fixed box wastes screen at 120×40 and clips at 80×24; anchoring below the header row is what keeps `[2] - Result` and `[T]` readable while the list is open |
+| D69 | The language list always draws a vertical scrollbar when the filtered set exceeds the visible rows, never when it fits | 159 entries against ~16 rows is the normal case; without a scrollbar the list looks complete and hides 140 entries |
+| D70 | Figma is a design guide, not a contract: where the design disagrees with this spec, the spec wins and the design is updated afterwards | User instruction, 2026-12-02 — code decisions take precedence over illustrative mock content |
+| D71 | A diff is resolved against the repository that contains the selected file, not the session repository | The watched folder may be a different repository (D38); only the file's own repository has its diff |
+
+## 11. Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Watching *all* files picks up build output, sockets, and huge trees | `[2]` becomes noise; inotify limits exhausted | Ignore `.git` and `.gitignore` matches; debounce; surface watch-limit errors visibly |
+| Very large or binary files selected for diff | Memory spike or mojibake | Size cap and explicit "not text" state (AC-17) |
+| Translation provider terms/cost change | Translator stops being usable | Provider-agnostic adapter; engine override |
+| Terminal capability variance (Wayland clipboard, truecolor) | Core actions silently fail | Capability probe at startup + explicit failure state; test on Kitty and GNOME Terminal |
+| Scope creep toward editor/git client | v1 never ships | §4 non-goals; any addition requires a spec change |
+| Figma and spec drift | Implementers follow the wrong source | Figma = layout; SPEC = behavior; divergences logged in Kickoff.md |
+| `translate-shell` is effectively frozen: last release v0.9.7.1 (2023-02), last commit 2024-12, 117 open issues | No upstream fixes when an engine endpoint changes | Wrap in a `Translator` interface; engine override + fallback (`google` → `bing`); surface the error verbatim |
+| Google engine intermittently returns "rate limiting" (open issue #552, 2026-08, unresolved in 2026-11) | Translation fails with no visible cause | Detect the stderr signature, retry once with another engine, then show a state with a retry action |
+| `trans` sets a 2 s internal `READ_TIMEOUT` in its script | Calls abort on slow networks | Bounded outer timeout (10 s); treat the internal one as a failure mode |
+| Ratatui is pre-1.0 (0.30.2) | Minor upgrades break the view layer | Exact pinning; upgrade + re-baseline golden files in one commit |
+| GPU metrics are NVIDIA-only | The monitor shows `n/a` on AMD/Intel | Explicit `n/a` state; document the limitation |
+| Clipboard fails on some Wayland compositors (no data-control protocol) | Copy/paste silently does nothing | `arboard` error surfaces as an in-modal message with the reason |
+| Terminal escape injection via file names, git output, or `trans` output | Arbitrary terminal manipulation, up to clipboard writes | Single sanitisation gate (D43) + AC-18 |
+| A 500 MB file opened by accident | Memory spike, frozen UI | Size caps before reading (D44) + AC-19 |
+| Panic or hard kill leaves the terminal in raw mode | User's shell becomes unusable | Panic hook + signal handlers restoring state (D50, AC-21) |
+| `trans -list-all` is column-aligned and has no machine-readable format | The generator misparses after an upstream change | Generator splits on runs of 2+ spaces and asserts exactly 159 entries with 3 fields; fails loudly rather than silently dropping languages |
+| The embedded 159-entry table goes stale if `trans` ever adds a language | The selector silently misses a language | `--diagnostics` compares the embedded count with the installed `trans -list-all`; regeneration is one script run against a committed fixture |
+| Language codes embed region/script subtags (`pt-BR`, `zh-TW`, `sr-Cyrl`, `mn-Mong`) | A hand-written normaliser strips them and translates the wrong variant | Codes are passed through verbatim (D67); no case folding, no splitting, no aliasing in the adapter |
+| The modal is only ~20 rows at 80×24, so `modal − 4` leaves a short list | Header or scrollbar clipped on small terminals, or the list taking the whole modal | Floor of 5 rows plus a full-modal fallback below 9 rows; AC-29 asserts both sizes |
+| The design shows a fixed 432-px list box | An implementer copies the pixel height and breaks at other sizes | D68 + D70: the design is a guide and the sizing rule lives in this document |
+
+## 12. Open questions and pending confirmations
+
+- [x] O1: ~~Meaning of the success metric~~ — resolved: D15.
+- [x] O2: ~~Which `.lang` format must be parsed~~ — resolved: none; `.lang` was a placeholder, see D31.
+- [x] O3: ~~Which translation provider~~ — resolved: `translate-shell`, see D11.
+- [x] O4: ~~Does "all files" include a folder outside the repo?~~ — resolved: any absolute path, see D38.
+
+*No open questions remain from revision 1.*
+
+**Resolved in revision 2** (Round 9, 2026-12-02)
+
+- [x] O5: ~~Embedded table versus runtime `trans -list-all`~~ — **embedded** (D59).
+- [x] O6: ~~Endonyms rendered?~~ — **search-only, never rendered** (D61).
+- [x] O7: ~~Selection persisted to config?~~ — **session-only** (D62).
+- [x] O8: ~~Figma headers show `en` / `pt-BR`, overlay is a `LIST HERE` placeholder~~ — **dismissed.** The design is a guide (D70); the overlay is sized from the modal (D68) and the design gets updated later.
+- [x] O9: ~~`[2]` mock rows show `Test1.lang`~~ — **dismissed.** Illustrative sample names carry no requirement (D70).
+
+*No open questions; revision 2 is approved.*
+
+## 13. Change log
+
+| Date | Change | Reason |
+| --- | --- | --- |
+| 2026-11-30 | Initial draft from Round 0 | Kickoff started |
+| 2026-11-30 | Git log renumbered `[6]` → `[5]`; git panes defined as read-only display | User correction; design file fixed to match |
+| 2026-12-01 | Translator = `translate-shell`; all languages, initial `en ↔ pt-BR`; network for translator only; no deadline; dependency and rate-limit risks added | User answers to Round 1 (Q4, Q6, Q8, Q11) |
+| 2026-12-01 | Stack fixed: Rust + Ratatui, four-crate workspace, threads, subprocess git, glibc target; D20–D30 | Round 2 accepted in full |
+| 2026-12-01 | `.lang` dropped: `[2]` lists **all files**; translator gains two language selectors; product reframed as file-centric | User corrections to Round 3 (Q1, Q8) |
+| 2026-12-01 | Quality and security fixed: sanitisation gate, size caps, error-state inventory, CI jobs, coverage, budget script; D38–D48 | Round 4 accepted in full |
+| 2026-12-01 | Operations fixed: exit codes, terminal restore, logging, diagnostics, no telemetry, packaging, versioning, config compatibility; D49–D55, AC-21, AC-22 | Round 5 accepted in full (Round 6 folded in) |
+| 2026-12-01 | **Approved.** Language selector modal adopted from design frame `4:6`: `[S]`/`[T]` selectors, `[V]`/`[C]` modal keys, `[2]` renamed "Watched files"; D56–D58, AC-23 | Round 7 confirmation |
+| 2026-12-02 | **Revision 2 (pending approval).** Scope expanded to the full 159-language set with display-name → code mapping; `-b` made a tested invariant; D59–D67, R23–R24, AC-24–AC-28, Appendix A | User supplied `trans -list-all` output and required friendly names plus `-b` |
+| 2026-12-02 | **Revision 2 approved.** Language list sized from the modal (`− 4 rows`) with a mandatory scrollbar; Figma demoted to a guide that follows code decisions; R25–R26, AC-29–AC-30, D68–D70 | User: disregard the design's `pt`/`pt-BR`, missing scrollbar, and fixed height; the list must scroll and be 64 px shorter than its container |
+| 2026-12-03 | **Fix.** A `[2]` diff is resolved against the repository that contains the file; watching another repository no longer reports "outside the repository"; D71, AC-31 | Live bug report: `--watch /home/george/Projects/Current/T` showed no diff for `fodase.txt` although `git diff` had output |
+
+## Appendix A — Supported languages (159)
+
+Source: `trans -list-all` (translate-shell v0.9.7.1) on the user's machine, 2026-12-02. The **code** column is the value passed to `trans` verbatim; the **display name** column is the English name the selector shows, followed by the code in parentheses. Order is the tool's own order; the selector renders alphabetically by display name.
+
+Formatting: `Portuguese (Brazilian) (pt-BR)`.
+
+| Code | Display name |
+| --- | --- |
+| `af` | Afrikaans |
+| `sq` | Albanian |
+| `am` | Amharic |
+| `ar` | Arabic |
+| `hy` | Armenian |
+| `as` | Assamese |
+| `ay` | Aymara |
+| `az` | Azerbaijani |
+| `bm` | Bambara |
+| `ba` | Bashkir |
+| `eu` | Basque |
+| `be` | Belarusian |
+| `bn` | Bengali |
+| `bho` | Bhojpuri |
+| `bs` | Bosnian |
+| `bg` | Bulgarian |
+| `yue` | Cantonese |
+| `ca` | Catalan |
+| `ceb` | Cebuano |
+| `ny` | Chichewa |
+| `lzh` | Chinese (Literary) |
+| `zh-CN` | Chinese (Simplified) |
+| `zh-TW` | Chinese (Traditional) |
+| `cv` | Chuvash |
+| `co` | Corsican |
+| `hr` | Croatian |
+| `cs` | Czech |
+| `da` | Danish |
+| `prs` | Dari |
+| `dv` | Dhivehi |
+| `doi` | Dogri |
+| `nl` | Dutch |
+| `mhr` | Eastern Mari |
+| `en` | English |
+| `eo` | Esperanto |
+| `et` | Estonian |
+| `ee` | Ewe |
+| `fo` | Faroese |
+| `fj` | Fijian |
+| `tl` | Filipino |
+| `fi` | Finnish |
+| `fr` | French |
+| `fr-CA` | French (Canadian) |
+| `fy` | Frisian |
+| `gl` | Galician |
+| `ka` | Georgian |
+| `de` | German |
+| `el` | Greek |
+| `gn` | Guarani |
+| `gu` | Gujarati |
+| `ht` | Haitian Creole |
+| `ha` | Hausa |
+| `haw` | Hawaiian |
+| `he` | Hebrew |
+| `mrj` | Hill Mari |
+| `hi` | Hindi |
+| `hmn` | Hmong |
+| `hu` | Hungarian |
+| `is` | Icelandic |
+| `ig` | Igbo |
+| `ilo` | Ilocano |
+| `id` | Indonesian |
+| `ikt` | Inuinnaqtun |
+| `iu` | Inuktitut |
+| `iu-Latn` | Inuktitut (Latin) |
+| `ga` | Irish |
+| `it` | Italian |
+| `ja` | Japanese |
+| `jv` | Javanese |
+| `kn` | Kannada |
+| `kk` | Kazakh |
+| `km` | Khmer |
+| `rw` | Kinyarwanda |
+| `tlh-Latn` | Klingon |
+| `gom` | Konkani |
+| `ko` | Korean |
+| `kri` | Krio |
+| `ckb` | Kurdish (Central) |
+| `ku` | Kurdish (Northern) |
+| `ky` | Kyrgyz |
+| `lo` | Lao |
+| `la` | Latin |
+| `lv` | Latvian |
+| `ln` | Lingala |
+| `lt` | Lithuanian |
+| `lg` | Luganda |
+| `lb` | Luxembourgish |
+| `mk` | Macedonian |
+| `mai` | Maithili |
+| `mg` | Malagasy |
+| `ms` | Malay |
+| `ml` | Malayalam |
+| `mt` | Maltese |
+| `mi` | Maori |
+| `mr` | Marathi |
+| `mni-Mtei` | Meiteilon |
+| `lus` | Mizo |
+| `mn` | Mongolian |
+| `mn-Mong` | Mongolian (Traditional) |
+| `my` | Myanmar |
+| `ne` | Nepali |
+| `no` | Norwegian |
+| `or` | Odia |
+| `om` | Oromo |
+| `pap` | Papiamento |
+| `ps` | Pashto |
+| `fa` | Persian |
+| `pl` | Polish |
+| `pt-BR` | Portuguese (Brazilian) |
+| `pt-PT` | Portuguese (European) |
+| `pa` | Punjabi |
+| `qu` | Quechua |
+| `otq` | Querétaro Otomi |
+| `ro` | Romanian |
+| `ru` | Russian |
+| `sm` | Samoan |
+| `sa` | Sanskrit |
+| `gd` | Scots Gaelic |
+| `nso` | Sepedi |
+| `sr-Cyrl` | Serbian (Cyrillic) |
+| `sr-Latn` | Serbian (Latin) |
+| `st` | Sesotho |
+| `sn` | Shona |
+| `sd` | Sindhi |
+| `si` | Sinhala |
+| `sk` | Slovak |
+| `sl` | Slovenian |
+| `so` | Somali |
+| `es` | Spanish |
+| `su` | Sundanese |
+| `sw` | Swahili |
+| `sv` | Swedish |
+| `ty` | Tahitian |
+| `tg` | Tajik |
+| `ta` | Tamil |
+| `tt` | Tatar |
+| `te` | Telugu |
+| `th` | Thai |
+| `bo` | Tibetan |
+| `ti` | Tigrinya |
+| `to` | Tongan |
+| `ts` | Tsonga |
+| `tr` | Turkish |
+| `tk` | Turkmen |
+| `tw` | Twi |
+| `udm` | Udmurt |
+| `uk` | Ukrainian |
+| `hsb` | Upper Sorbian |
+| `ur` | Urdu |
+| `ug` | Uyghur |
+| `uz` | Uzbek |
+| `vi` | Vietnamese |
+| `cy` | Welsh |
+| `xh` | Xhosa |
+| `sah` | Yakut |
+| `yi` | Yiddish |
+| `yo` | Yoruba |
+| `yua` | Yucatec Maya |
+| `zu` | Zulu |
+
+**Native names.** `trans -list-all` also reports a third column (the endonym: `Português Brasileiro`, `日本語`, `العربية`). It is kept in the committed fixture and used only to match filter input (D61); it is never rendered. Appendix A is the display contract.

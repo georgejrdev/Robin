@@ -1,0 +1,7 @@
+/target
+/dist
+
+# Local environment: never commit real values (see .ai-instructions/core/environment.md).
+.env
+.env.*
+!.env.example

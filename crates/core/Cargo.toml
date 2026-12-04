@@ -1,0 +1,12 @@
+[package]
+name = "robin-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Robin's domain model and ports: no I/O, no clock, no network."
+
+[dependencies]
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
