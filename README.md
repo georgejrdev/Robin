@@ -1,6 +1,15 @@
+English | [Português](docs/human_guide/pt-BR/README.md)
+
 # Robin
 
-Robin is a keyboard-first terminal workbench for a Linux repository: a file tree, a live list of files under a watched folder, read-only git status and log panes, a CPU/GPU/RAM monitor, a working-tree diff overlay, and a translator modal — all in one terminal window, without leaving the keyboard.
+Robin is a keyboard-first terminal workbench for a Linux repository: a file tree, a live list of files under a watched folder, read-only git status and log panes, a CPU/GPU/RAM monitor, a working-tree diff overlay, and a translator modal — all in one terminal window, without leaving the keyboard. It is a Rust 2024-edition workspace of four crates.
+
+## Documentation
+
+- [Full guide](docs/human_guide/en/README.md)
+- [Installation](docs/human_guide/en/installation.md)
+- [Usage](docs/human_guide/en/usage.md)
+- [Design decisions](docs/design/DESIGN.md)
 
 ## Features
 
@@ -36,11 +45,11 @@ Each `v*` tag publishes `robin-<tag>-x86_64-unknown-linux-gnu.tar.gz` and its
 `README.md`, and `LICENSE`.
 
 ```sh
-curl -LO https://github.com/georgejrdev/Robin/releases/download/v0.1.0/robin-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-curl -LO https://github.com/georgejrdev/Robin/releases/download/v0.1.0/robin-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c robin-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf robin-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-install -Dm755 robin-v0.1.0-x86_64-unknown-linux-gnu/robin ~/.local/bin/robin
+curl -LO https://github.com/georgejrdev/Robin/releases/download/v0.2.0/robin-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+curl -LO https://github.com/georgejrdev/Robin/releases/download/v0.2.0/robin-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c robin-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf robin-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 robin-v0.2.0-x86_64-unknown-linux-gnu/robin ~/.local/bin/robin
 ```
 
 The release binary is built on Ubuntu 22.04 (glibc 2.35), so it runs on
@@ -51,6 +60,12 @@ newer glibc.
 
 ```sh
 robin [PATH] [OPTIONS]
+```
+
+The shortest start, from inside the repository:
+
+```sh
+robin .
 ```
 
 | Option | Meaning |
@@ -82,9 +97,9 @@ robin [PATH] [OPTIONS]
 | `Left` / `Right` | Collapse / expand a tree directory |
 | `Home` / `End`, `PageUp` / `PageDown` | Jump and page |
 | `Ctrl-C` | Quit (exit 130) |
+| `Ctrl-Z` | Suspend; `SIGCONT` resumes |
 
 The guide below `[5]` lists the keys bound to the surface that currently owns the keyboard.
-| `Ctrl-Z` | Suspend; `SIGCONT` resumes |
 
 ### Translator
 
