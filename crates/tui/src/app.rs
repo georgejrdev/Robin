@@ -882,26 +882,9 @@ impl App {
                     return Vec::new();
                 }
                 KeyCode::Char(character) => {
-                    // The modal is also a text field, so the design's `[V]`,
-                    // `[Y]`, `[S]`, and `[T]` hints act only while the input is
-                    // empty. Once there is text, a plain letter types; the
-                    // Alt/Ctrl chords below always act (D56, D72, AC-9).
-                    if self.translator.input.is_empty() {
-                        match character.to_ascii_lowercase() {
-                            'v' => return self.paste(),
-                            'y' => return self.copy(),
-                            's' => {
-                                self.open_language_list(LanguageSlot::Source);
-                                return Vec::new();
-                            }
-                            't' => {
-                                self.open_language_list(LanguageSlot::Target);
-                                return Vec::new();
-                            }
-                            _ => {}
-                        }
-                    }
-
+                    // Plain letters always type: the modal is a text field, and
+                    // a sentence can start with `V`, `Y`, `S`, or `T`. Every
+                    // action is a chord, handled below (D84, AC-9).
                     self.translator.input.push(character);
                     return Vec::new();
                 }
@@ -919,14 +902,15 @@ impl App {
                 if key.modifiers.contains(KeyModifiers::ALT)
                     || key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
                 match character.to_ascii_lowercase() {
                     'v' => self.paste(),
                     'y' => self.copy(),
-                    's' => {
+                    's' if alt => {
                         self.open_language_list(LanguageSlot::Source);
                         Vec::new()
                     }
-                    't' => {
+                    't' if alt => {
                         self.open_language_list(LanguageSlot::Target);
                         Vec::new()
                     }
@@ -1532,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn should_paste_when_the_plain_v_key_is_pressed_on_an_empty_input() {
+    fn should_type_a_plain_v_on_an_empty_input() {
         // Arrange
         let mut app = app();
         app.clipboard = Box::new(FakeClipboard {
@@ -1541,34 +1525,61 @@ mod tests {
         });
         app.modal = Modal::Translator;
 
-        // Act: the design's `[V] Paste here` hint is a plain key (AC-9).
+        // Act: `V` is text now; paste is `Alt+V` (D84, AC-9).
         let actions = app.on_message(Message::Key(key(KeyCode::Char('v'))));
 
         // Assert
-        assert_eq!(app.translator.input, "hello");
-        assert!(matches!(actions.as_slice(), [Action::Translate { .. }]));
+        assert_eq!(app.translator.input, "v");
+        assert!(actions.is_empty());
     }
 
     #[test]
-    fn should_open_the_target_list_when_the_plain_t_key_is_pressed() {
+    fn should_type_a_plain_t_on_an_empty_input() {
         // Arrange
         let mut app = app();
         app.modal = Modal::Translator;
 
-        // Act: `[T]` opens the selector while the input is empty (AC-23).
+        // Act: `T` is text now; the selector is `Alt+T` (D84, AC-23).
         app.on_message(Message::Key(key(KeyCode::Char('t'))));
 
         // Assert
-        assert!(
-            app.translator
-                .list
-                .as_ref()
-                .is_some_and(|list| list.slot() == LanguageSlot::Target)
-        );
+        assert_eq!(app.translator.input, "t");
+        assert!(app.translator.list.is_none());
     }
 
     #[test]
-    fn should_type_a_plain_v_when_the_input_already_has_text() {
+    fn should_type_a_plain_s_on_an_empty_input() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+
+        // Act: a sentence can start with `S`; the selector is `Alt+S` (D84).
+        app.on_message(Message::Key(key(KeyCode::Char('s'))));
+
+        // Assert
+        assert_eq!(app.translator.input, "s");
+        assert!(app.translator.list.is_none());
+    }
+
+    #[test]
+    fn should_not_open_the_source_list_when_ctrl_s_is_pressed() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+
+        // Act: only the Alt chord is bound; Ctrl+S is terminal flow control.
+        app.on_message(Message::Key(chord(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )));
+
+        // Assert
+        assert!(app.translator.list.is_none());
+        assert_eq!(app.translator.input, "");
+    }
+
+    #[test]
+    fn should_append_a_plain_v_to_the_input() {
         // Arrange
         let mut app = app();
         app.modal = Modal::Translator;
@@ -1940,18 +1951,18 @@ mod tests {
     }
 
     #[test]
-    fn should_copy_when_y_is_pressed_on_an_empty_input() {
+    fn should_type_a_plain_y_on_an_empty_input() {
         // Arrange
         let mut app = app();
         app.modal = Modal::Translator;
         app.translator.output = Output::Done("olá".to_owned());
 
-        // Act
+        // Act: `Y` is text now; copy is `Alt+Y` or `Ctrl+Y` (D84).
         app.on_message(Message::Key(key(KeyCode::Char('y'))));
 
         // Assert
-        assert!(app.translator.message.is_some());
-        assert_eq!(app.translator.input, "");
+        assert_eq!(app.translator.input, "y");
+        assert!(app.translator.message.is_none());
     }
 
     #[test]
@@ -1974,7 +1985,7 @@ mod tests {
     }
 
     #[test]
-    fn should_type_y_when_the_input_already_has_text() {
+    fn should_append_a_plain_y_to_the_input() {
         // Arrange
         let mut app = app();
         app.modal = Modal::Translator;

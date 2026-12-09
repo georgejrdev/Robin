@@ -641,8 +641,8 @@ fn draw_footer(frame: &mut Frame, modal: Rect, panel: Rect) {
         FOOTER_ROWS,
     );
     let lines = [
-        "Enter translate   ESC close   V paste   Y copy",
-        "S source   T target   Ctrl+U clear   Ctrl+C quit",
+        "Enter translate   ESC close   Alt+V paste   Alt+Y copy",
+        "Alt+S source   Alt+T target   Ctrl+U clear   Ctrl+C quit",
     ]
     .map(|line| Line::from(Span::styled(line, dim_surface_style())));
 
@@ -667,7 +667,7 @@ fn draw_source_panel(frame: &mut Frame, panel: Rect, app: &App) {
 
     if inner.height >= 1 {
         frame.render_widget(
-            Paragraph::new(two_column("[1] - Original", "[V] Paste here", inner.width))
+            Paragraph::new(two_column("Original", "[Alt+V] Paste here", inner.width))
                 .style(surface_style()),
             row(inner, 0),
         );
@@ -675,7 +675,7 @@ fn draw_source_panel(frame: &mut Frame, panel: Rect, app: &App) {
     if inner.height >= 2 {
         frame.render_widget(
             Paragraph::new(Line::from(format!(
-                "[S] Source: {}",
+                "Source: {}",
                 language_header(&app.source)
             )))
             .style(surface_style()),
@@ -735,7 +735,7 @@ fn draw_result_panel(frame: &mut Frame, panel: Rect, app: &App) {
 
     if inner.height >= 1 {
         frame.render_widget(
-            Paragraph::new(two_column("[2] - Result", "[Y] Copy all", inner.width))
+            Paragraph::new(two_column("Result", "[Alt+Y] Copy all", inner.width))
                 .style(surface_style()),
             row(inner, 0),
         );
@@ -743,7 +743,7 @@ fn draw_result_panel(frame: &mut Frame, panel: Rect, app: &App) {
     if inner.height >= 2 {
         frame.render_widget(
             Paragraph::new(Line::from(format!(
-                "[T] Target: {}",
+                "Target: {}",
                 language_header(&app.target)
             )))
             .style(surface_style()),
@@ -1425,11 +1425,11 @@ mod tests {
 
         // Assert
         assert!(
-            text.contains("[2] - Result"),
+            text.contains("Result"),
             "the result title is hidden:\n{text}"
         );
         assert!(
-            text.contains("[T] Target:"),
+            text.contains("Target:"),
             "the target label is hidden:\n{text}"
         );
         assert!(
@@ -1638,10 +1638,10 @@ mod tests {
             for hint in [
                 "Enter translate",
                 "ESC close",
-                "V paste",
-                "Y copy",
-                "S source",
-                "T target",
+                "Alt+V paste",
+                "Alt+Y copy",
+                "Alt+S source",
+                "Alt+T target",
                 "Ctrl+U clear",
                 "Ctrl+C quit",
             ] {
@@ -1651,7 +1651,29 @@ mod tests {
     }
 
     #[test]
-    fn should_label_copy_as_y_in_the_result_panel() {
+    fn should_omit_pane_numbers_from_the_translator_headers() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert: the numbers belong to the home panes (D85, AC-45).
+        assert!(text.contains("Original"), "missing the source title");
+        assert!(text.contains("Result"), "missing the result title");
+        assert!(
+            !text.contains("[1] - Original"),
+            "the source title still carries a pane number"
+        );
+        assert!(
+            !text.contains("[2] - Result"),
+            "the result title still carries a pane number"
+        );
+    }
+
+    #[test]
+    fn should_label_copy_as_alt_y_in_the_result_panel() {
         // Arrange
         let mut app = app_at("/repo");
         app.modal = Modal::Translator;
@@ -1660,9 +1682,9 @@ mod tests {
         let text = buffer_text(&render(&mut app, 120, 40));
 
         // Assert
-        assert!(text.contains("[Y] Copy all"), "missing the copy label");
+        assert!(text.contains("[Alt+Y] Copy all"), "missing the copy label");
         assert!(
-            !text.contains("[C] Copy all"),
+            !text.contains("[Y] Copy all"),
             "the old label is still there"
         );
     }

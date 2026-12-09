@@ -832,3 +832,62 @@ No requirement, decision, or acceptance criterion changed between the draft and 
 - The README key map must change in the same commit as the key change: `[Y] Copy all`, `[Enter] Translate`, `Ctrl+C` quit (AC-44).
 - Tests and any contract change need explicit approval before being modified; existing tests must keep passing.
 - No file outside `docs/spec/` was modified during the kickoff.
+
+---
+
+## Round 13 — Revision 4 (translator labels and chords)
+
+**Date:** 2026-12-08
+**User:** "Na tela do tradutor, existe [1] Original e [2] Destino (ou algo assim). Isso dá a falsa impressão de que dá pra navegar de um lado pro outro. Remova os números. Aliás, os atalhos como [S] ou [T] devem passar a ser uma combinação com alt, porque ao tentar iniciar uma frase pra traduzir com S ou T, ativa o atalho e não deixa escrever, indo pra tela de selecionar linguagem."
+**Approval:** "Aprovo as 9 edições (Recomendado)" — 2026-12-08, covering the nine existing tests listed below.
+
+### What the report showed
+
+- The modal headers `[1] - Original` and `[2] - Result` reuse the home pane numbers, so the two panels look like `[1]`/`[2]` navigation that does not exist.
+- `V`, `Y`, `S`, and `T` acted as commands while the input was empty, so a sentence starting with `S` or `T` opened the language list instead of typing the first letter.
+
+### Decisions
+
+- **D84** — Every translator action is a chord (`Alt+S`, `Alt+T`, `Alt+V`, `Alt+Y`, plus `Ctrl+Y`); plain letters always type. Supersedes the empty-input rule of D56/D72.
+- **D85** — The panels are `Original` and `Result` with no digit prefix; the language rows show `Source: …` / `Target: …` with no key hint. The permanent footer carries the keys.
+
+### Why `V` and `Y` moved too
+
+The same failure applies to `V` ("Vou…") and `Y` ("Yesterday…"), and a mixed rule ("plain `v` pastes only when empty") would keep two meanings for one key. One rule is easier to learn and to test.
+
+### Why the language rows lost their hint
+
+`[Alt+T] Target: Portuguese (Brazilian)` is 39 cells; the result panel holds 35 at 80×24, so the language name would clip. The footer already lists `Alt+S source` and `Alt+T target` on its second row, so nothing is lost.
+
+### Approved test edits (nine)
+
+| # | Test | Change |
+| --- | --- | --- |
+| 1 | `app::should_paste_when_the_plain_v_key_is_pressed_on_an_empty_input` | now asserts plain `v` types |
+| 2 | `app::should_open_the_target_list_when_the_plain_t_key_is_pressed` | now asserts plain `t` types |
+| 3 | `app::should_copy_when_y_is_pressed_on_an_empty_input` | now asserts plain `y` types |
+| 4 | `app::should_type_a_plain_v_when_the_input_already_has_text` | renamed `should_append_a_plain_v_to_the_input` |
+| 5 | `app::should_type_y_when_the_input_already_has_text` | renamed `should_append_a_plain_y_to_the_input` |
+| 6 | `ui::should_keep_the_result_labels_visible_while_the_list_is_open` | asserts `Result` and `Target:` |
+| 7 | `ui::should_show_the_full_translator_footer_when_the_modal_is_narrow` | asserts the four `Alt+` hints |
+| 8 | `ui::should_label_copy_as_y_in_the_result_panel` | renamed; asserts `[Alt+Y] Copy all` |
+| 9 | `shortcuts::should_list_the_copy_key_as_y_when_describing_the_translator` | renamed; asserts `Alt+Y` |
+
+New tests (no approval required): plain `v`, `t`, `s`, and `y` type on an empty input; the headers carry no `[1]`/`[2]` prefix.
+
+### Changes applied to `SPEC.md`
+
+- Header: revision 4 approved 2026-12-08.
+- §3/§7: panel names and footer hints.
+- §6: R10/R18 chords.
+- §8: AC-9/23/26/29/32/44 reworded; **AC-45** and **AC-46** added.
+- §10: D12/D34/D56/D64/D68/D72 aligned; **D84** and **D85** added.
+- §11: chord-width risk.
+- §12: **O20/O21** closed; §13: revision 4 row.
+
+### Handoff conditions
+
+- The README key map and the two feature bullets change in the same commit (AC-44).
+- The three `app` behaviour tests and the three label tests change only with the `Approved-by` line recorded here.
+- `LC_ALL=C LANG=C scripts/check.sh` must pass before the commit.
+- The next release is `0.2.0`; the migration note lists the three breaking changes: removal of `Alt+C`, plain letters becoming text, and relative `--watch` resolution.

@@ -1,8 +1,8 @@
 # Robin — Specification
 
 **Status:** approved
-**Approved:** 2026-12-07 (revision 3; revision 2 on 2026-12-02; revision 1 on 2026-12-01)
-**Last updated:** 2026-12-07
+**Approved:** 2026-12-08 (revision 4; revision 3 on 2026-12-07; revision 2 on 2026-12-02; revision 1 on 2026-12-01)
+**Last updated:** 2026-12-08
 
 ## 1. Problem
 
@@ -57,8 +57,8 @@ Primary environment: Linux, a modern truecolor terminal, a local git repository.
 | Shortcut guide | — (no key) | Contextual keys for the active surface; third column, below Git log, at the height of Tools and the system monitor |
 | System monitor | — (no key) | CPU / GPU / RAM readout, no interaction |
 | Diff overlay | `ESC` to close | Full-screen view of one text file on an opaque bluish-gray surface; added lines with faint green background and `+`, removed lines with faint red background and `-` |
-| Translator modal | `ESC` to close | `[1] Original` input with a blinking cursor, `[2] Result` output, `[S] Source: English`, `[T] Target: Portuguese (Brazilian)`, `[V] Paste here`, `[Y] Copy all`, `[Enter] Translate`, a two-row shortcut footer, and the active engine; opaque bluish-gray surface |
-| Language list | `ESC` to close | Overlay opened by `[S]` or `[T]`; lists all **159** languages reported by `trans -list-all`, each shown as `Portuguese (Brazilian) (pt-BR)`; type to filter, `j`/`k`/arrows to move, `Enter` selects, `ESC` keeps the previous value; anchored below the modal's header row, at most modal height − 4 rows, with a vertical scrollbar whenever the filtered set does not fit; opaque bluish-gray surface |
+| Translator modal | `ESC` to close | `Original` input with a blinking cursor, `Result` output, `Source: English`, `Target: Portuguese (Brazilian)`, `[Alt+V] Paste here`, `[Alt+Y] Copy all`, `[Enter] Translate`, a two-row shortcut footer that lists `Alt+S` and `Alt+T`, and the active engine; opaque bluish-gray surface |
+| Language list | `ESC` to close | Overlay opened by `Alt+S` or `Alt+T`; lists all **159** languages reported by `trans -list-all`, each shown as `Portuguese (Brazilian) (pt-BR)`; type to filter, `j`/`k`/arrows to move, `Enter` selects, `ESC` keeps the previous value; anchored below the modal's header row, at most modal height − 4 rows, with a vertical scrollbar whenever the filtered set does not fit; opaque bluish-gray surface |
 
 The shortcut guide and the modal surface are code-first additions; the Figma file follows under D70.
 
@@ -83,7 +83,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | R7 | Show `git log --oneline -n 50` in `[5]` | must |
 | R8 | Show CPU, GPU, and RAM usage, refreshed periodically, with no interaction | must |
 | R9 | `[A] Translator` opens a modal with an input and an output region | must |
-| R10 | Paste into the input (`[V] Paste here`) and copy the whole result (`[Y] Copy all`) via the OS clipboard | must |
+| R10 | Paste into the input (`[Alt+V] Paste here`) and copy the whole result (`[Alt+Y] Copy all`) via the OS clipboard | must |
 | R11 | Translate the input by invoking `translate-shell` (`trans`) and show the result | must |
 | R12 | `ESC` closes the diff overlay and the translator modal, returning focus to the home screen | must |
 | R13 | Every action in the design is reachable by keyboard alone | must |
@@ -91,7 +91,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | R15 | Convert `trans` failures (rate limiting, timeout, missing binary, empty output) into a visible in-modal state, never a crash or a hang | must |
 | R16 | Show the active translation engine in the translator modal and allow the engine to be overridden in configuration | must |
 | R17 | Never persist translated content to disk, logs, or crash reports | must |
-| R18 | Provide independent source (`[S]`) and target (`[T]`) language selectors in the translator modal, each opening a language list; changing either arms the next translation with that pair | must |
+| R18 | Provide independent source (`Alt+S`) and target (`Alt+T`) language selectors in the translator modal, each opening a language list; changing either arms the next translation with that pair | must |
 | R19 | List binary or undecodable files in `[2]` but show an explicit "not text" state instead of a diff | should |
 | R20 | Sanitize all externally sourced text (file names, git output, diff content, `trans` output) so control characters cannot reach the terminal | must |
 | R21 | Enforce size caps: diff ≤ 2 MiB and ≤ 20 000 lines, git output ≤ 1 MiB; beyond either, show a "too large" state instead of truncating silently | must |
@@ -100,8 +100,8 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | R24 | Invoke `trans` in brief mode (`-b`) on every call; never parse its default verbose output | must |
 | R25 | Size the language list from the translator modal — maximum height is the modal height minus 4 rows — never from a fixed design height | must |
 | R26 | Draw a vertical scrollbar in the language list whose thumb reflects the filtered set whenever it exceeds the visible rows | must |
-| R27 | Show the complete key set of the translator in a two-row footer: `Enter` translate, `ESC` close, `V` paste, `Y` copy, `S` source, `T` target, `Ctrl+U` clear, `Ctrl+C` quit | must |
-| R28 | Bind copy to `Y` (plain `y` while the input is empty; `Alt+Y`/`Ctrl+Y` at any time); remove the `Alt+C` binding; keep `Ctrl+C` as the global quit with exit 130 | must |
+| R27 | Show the complete key set of the translator in a two-row footer: `Enter` translate, `ESC` close, `Alt+V` paste, `Alt+Y` copy, `Alt+S` source, `Alt+T` target, `Ctrl+U` clear, `Ctrl+C` quit | must |
+| R28 | Bind copy to `Alt+Y` (`Ctrl+Y` also works); plain `y` always types, since D84; remove the `Alt+C` binding; keep `Ctrl+C` as the global quit with exit 130 | must |
 | R29 | Draw a software cursor in the translator input, blinking every 500 ms: at the placeholder when the input is empty, at the end of the text when it is not, hidden while the language list is open | must |
 | R30 | Paint every overlapping surface (translator, language list, folder prompt, diff overlay) with one opaque bluish-gray background and a contrast-safe foreground and border | must |
 | R31 | Refresh `[1]` on filesystem changes under the repository root and on a periodic poll, preserving collapsed folders, selection, and scroll | must |
@@ -128,10 +128,10 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 - **Rendering:** truecolor when available; correct layout at ≥ 120×40 cells; usable at 80×24, where the third column still carries Git status, Git log, and the shortcut guide and every block keeps its title plus at least one content row. No key hint is truncated.
 - **Offline:** every pane except translation works with no network; translation failure is shown as a state, never as a crash or a hang.
 - **External dependency:** translation requires `translate-shell` (`trans`) on `PATH`, which itself needs `gawk` ≥ 4.0 and `bash` or `zsh`. Robin detects it at startup and reports a missing capability instead of failing at first use.
-- **Engine behavior:** `trans` is **verbose by default**; every invocation passes `-b` (brief). A call without `-b` is a defect, because the verbose block would break the one-block `[2] Result` panel.
+- **Engine behavior:** `trans` is **verbose by default**; every invocation passes `-b` (brief). A call without `-b` is a defect, because the verbose block would break the one-block `Result` panel.
 - **Engine reach:** `trans` reaches Google by default, which is intermittently rate limited; the adapter must support an engine override and a bounded total timeout.
 - **Languages:** the selector offers the **159** languages of `trans -list-all` (Appendix A), embedded at build time from a committed fixture. Robin never runs `trans -list-all` at runtime; a language is always passed to `trans` by code (`-s <code>` / `-t <code>`).
-- **Language overlay sizing:** the list is sized by the modal, not by the design's fixed box. `max_height = modal_height − 4 rows` (the 64 design-px inset at the design's 16-px cell pitch), floored at 5 visible rows; if the modal itself is shorter than 9 rows, the overlay fills it and still scrolls. The cap is a **maximum, not a target**: the list is anchored immediately below the modal's header row so that the `[1]`/`[2]`/`[S]`/`[V]`/`[Y]`/`[T]` labels stay visible, and it takes the smaller of the cap and the space the anchor leaves. The overlay's own header and scrollbar are never clipped. A vertical scrollbar is drawn inside the overlay's right edge whenever the filtered set exceeds the visible rows.
+- **Language overlay sizing:** the list is sized by the modal, not by the design's fixed box. `max_height = modal_height − 4 rows` (the 64 design-px inset at the design's 16-px cell pitch), floored at 5 visible rows; if the modal itself is shorter than 9 rows, the overlay fills it and still scrolls. The cap is a **maximum, not a target**: the list is anchored immediately below the modal's header row so that the `Original`, `Result`, `Source:`, and `Target:` labels stay visible, and it takes the smaller of the cap and the space the anchor leaves. The overlay's own header and scrollbar are never clipped. A vertical scrollbar is drawn inside the overlay's right edge whenever the filtered set exceeds the visible rows.
 - **Layout:** must run inside tmux; see Rendering for size guarantees.
 - **Privacy:** translated text is never written to disk or to logs; the engine in use is always visible in the modal.
 - **Platform:** Linux only (X11 and Wayland). macOS is buildable but untested; Windows native is out of scope.
@@ -154,7 +154,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 - [ ] AC-6: `[4]` shows the same branch name as `git rev-parse --abbrev-ref HEAD` and the same entries as `git status --short` at launch.
 - [ ] AC-7: `[5]` shows the same first 50 lines as `git log --oneline -n 50` at launch.
 - [ ] AC-8: The system monitor shows non-zero CPU and RAM figures that change between two refreshes 2 s apart.
-- [ ] AC-9: `[A] Translator` opens the modal; text pasted with `[V] Paste here` appears in `[1] Original`; `[Y] Copy all` places the result on the OS clipboard (verified by pasting into another program).
+- [ ] AC-9: `[A] Translator` opens the modal; text pasted with `[Alt+V] Paste here` appears in `Original`; `[Alt+Y] Copy all` places the result on the OS clipboard (verified by pasting into another program); a plain `V` or `Y` types that letter instead.
 - [ ] AC-10: With the network disabled, the translator shows a visible failure state within 10 s and the app remains responsive.
 - [ ] AC-11: At 80×24 the app renders without panic and without overlapping panes.
 - [ ] AC-12: Running the app against a repository, then inspecting `git status`, shows no modification made by Robin.
@@ -168,17 +168,17 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 - [ ] AC-20: With `trans` removed from `PATH`, the translator modal shows the "missing dependency" state naming `translate-shell`, and every other pane keeps working.
 - [ ] AC-21: `Ctrl-C` exits with status **130** and leaves the terminal with echo enabled and the cursor visible; `q` exits with **0**.
 - [ ] AC-22: `robin --diagnostics` exits 0, prints the version and the detected `trans` state, and prints no file contents.
-- [ ] AC-23: Pressing `[S]` or `[T]` opens the language list; `ESC` closes it without changing the value; selecting an entry updates that selector's header and the next invocation's argv.
+- [ ] AC-23: Pressing `Alt+S` or `Alt+T` opens the language list at any time, including with text in the input; `ESC` closes it without changing the value; selecting an entry updates that selector's header and the next invocation's argv.
 - [ ] AC-24: The embedded language table is set-equal to the committed `trans -list-all` fixture: 159 codes, and each entry's display name matches the fixture's English name.
 - [ ] AC-25: With "Portuguese (Brazilian)" selected as target, a translation passes `-t pt-BR` to `trans`, verified against a stub that records argv.
-- [ ] AC-26: Every invocation recorded by the stub contains `-b`, and `[2] Result` shows only the translated text — no source line, no pronunciation, no alternatives block.
+- [ ] AC-26: Every invocation recorded by the stub contains `-b`, and `Result` shows only the translated text — no source line, no pronunciation, no alternatives block.
 - [ ] AC-27: Typing `braz` in the language list narrows it to `Portuguese (Brazilian)`; `ESC` closes the list and leaves the previous value unchanged.
 - [ ] AC-28: A config containing an unknown code (`target_language = "xx"`) starts Robin with a visible warning, falls back to `pt-BR`, and never fails to launch.
-- [ ] AC-29: At 120×40 the language list's height is the smaller of (modal height − 4 rows) and the space below the modal's header row; the modal's `[2] - Result` and `[T]` labels stay visible while the list is open; at 80×24 the list stays inside the modal with neither its own header nor its scrollbar clipped.
+- [ ] AC-29: At 120×40 the language list's height is the smaller of (modal height − 4 rows) and the space below the modal's header row; the modal's `Result` and `Target:` labels stay visible while the list is open; at 80×24 the list stays inside the modal with neither its own header nor its scrollbar clipped.
 - [ ] AC-30: With 159 entries and no filter, the scrollbar thumb is visible and proportional to visible/total; `End` scrolls to `Zulu` and the thumb reaches the bottom; filtering to 3 entries hides the scrollbar.
 - [ ] AC-31: With `--watch` pointing at a different git repository, selecting a modified file in `[2]` and pressing `d` shows that file's working-tree diff, not the "outside the repository" state; a file outside every repository still shows that state.
-- [ ] AC-32: At 120×40 and 80×24 the translator footer shows `Enter` translate, `ESC` close, `V` paste, `Y` copy, `S` source, `T` target, `Ctrl+U` clear, and `Ctrl+C` quit; no hint is clipped.
-- [ ] AC-33: In the translator, `Ctrl+C` exits with status 130; `Alt+C` copies nothing; `Alt+Y`, `Ctrl+Y`, and plain `y` on an empty input copy the result to the clipboard.
+- [ ] AC-32: At 120×40 and 80×24 the translator footer shows `Enter` translate, `ESC` close, `Alt+V` paste, `Alt+Y` copy, `Alt+S` source, `Alt+T` target, `Ctrl+U` clear, and `Ctrl+C` quit; no hint is clipped.
+- [ ] AC-33: In the translator, `Ctrl+C` exits with status 130; `Alt+C` copies nothing; `Alt+Y` and `Ctrl+Y` copy the result to the clipboard; a plain `y` inserts the letter (D84).
 - [ ] AC-34: With an empty translator input, two frames 500 ms apart differ in the cursor cell at the placeholder; with text, the cursor is at the end of the last line; with the language list open, no cursor cell is drawn.
 - [ ] AC-35: The translator, language list, folder prompt, and diff overlay each paint their whole interior with `Rgb(35, 43, 54)`; diff `+` and `-` cells keep their glyphs and use backgrounds distinct from the surface.
 - [ ] AC-36: Creating a file under the repository root makes it appear in `[1]` within 1 s without a restart; deleting it removes the row; a collapsed folder stays collapsed and the selected path stays selected.
@@ -189,7 +189,9 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 - [ ] AC-41: `[A]` with `../sibling` and with `subdir` re-points the watcher relative to the repository root; `~/logs` re-points to the home logs folder; `watch_root = "subdir"` in config starts with that folder; `--watch subdir` does the same.
 - [ ] AC-42: The shortcut guide sits below Git log with the same height as Tools and the system monitor; at 120×40 it uses two columns, at 80×24 one; every entry it shows for the focused pane is bound and works.
 - [ ] AC-43: Opening the diff, the translator, or the language list changes the shortcut guide to that surface's keys; closing it restores the focused home pane's keys.
-- [ ] AC-44: The README key map matches the implemented keys, including `[Y] Copy all`, `[Enter] Translate`, and `Ctrl+C` quit.
+- [ ] AC-44: The README key map matches the implemented keys, including `[Alt+Y] Copy all`, `[Enter] Translate`, `Alt+S`/`Alt+T`, and `Ctrl+C` quit.
+- [ ] AC-45: The translator's two panels are titled `Original` and `Result` with no digit prefix, and the language rows read `Source: …` and `Target: …` with no key hint; the numbers appear only on the five home panes.
+- [ ] AC-46: With an empty input, pressing `S`, `T`, `V`, or `Y` inserts that letter and neither opens a list nor touches the clipboard; `Alt+S`, `Alt+T`, `Alt+V`, and `Alt+Y` perform those actions at any time and with any input.
 
 ## 9. Constraints
 
@@ -225,7 +227,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | D9 | Git log pane is `[5]`, not `[6]` | Numbering error in the design, corrected in Figma on 2026-11-30 (7 labels, 7 frames) |
 | D10 | No app-rendered wallpaper or image background | Only Kitty/sixel terminals show in-grid images; not a v1 requirement |
 | D11 | Translation is delegated to the local `translate-shell` (`trans`) CLI | User choice: free, no account, no key |
-| D12 | All **159** languages of `trans -list-all` (Appendix A), chosen through **two selectors** — `[S]` source, `[T]` target — each opening a language list, displayed by English name with the code as the value, defaulting to `en` and `pt-BR` | User correction: explicit source and destination selection; the selector modal is in the design (frame `4:6`); scope expanded on 2026-12-02 to the full list |
+| D12 | All **159** languages of `trans -list-all` (Appendix A), chosen through **two selectors** — `Alt+S` source, `Alt+T` target — each opening a language list, displayed by English name with the code as the value, defaulting to `en` and `pt-BR` | User correction: explicit source and destination selection; the selector modal is in the design (frame `4:6`); scope expanded on 2026-12-02 to the full list |
 | D13 | Network is required for translation only | Files, git, and metrics are local |
 | D14 | No deadline; acceptance criteria are the schedule | User: "No limit date" |
 | D15 | Success = no pane role is added, removed, renamed, or re-scoped after 3 weeks of daily use | User confirmed the reading of "the roles will be fully revamped" |
@@ -247,7 +249,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | D31 | No file parsing in v1: files are bytes, diffed as text | `.lang` was a placeholder; a parser with no consumer is an abstraction without a boundary |
 | D32 | Diff comes from `git diff --no-color --no-ext-diff -- <path>`, rendered by Robin | The diff the user sees must be the diff they will commit |
 | D33 | Key `A` is pane-scoped, not global | The design attaches `[A]` labels to their pane, resolving the collision by placement |
-| D34 | `trans` is invoked with argv only (no shell), text on stdin, 10 s timeout | Removes quoting and injection; one result line matches `[2] Result` |
+| D34 | `trans` is invoked with argv only (no shell), text on stdin, 10 s timeout | Removes quoting and injection; one result line matches the `Result` panel |
 | D35 | Paste replaces the input; copy copies the result only | A translation input is one unit of text |
 | D36 | No session persistence: config only | Fewer files that could hold translated content; AC-15 stays trivial |
 | D37 | Tree respects `.gitignore`, hides `.git`, does not follow symlinks, lazy-loads | Matches developer expectations and keeps 50k-file repos responsive |
@@ -269,7 +271,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | D53 | Release tarball + `cargo install`; no distro packages in v1 | One reproducible artifact, no premature packaging promises |
 | D54 | SemVer `0.1.0`, tags `v*`, immutable artifacts, version from `Cargo.toml` | Inherited release rules; auditable history |
 | D55 | Config `version = 1`, unknown keys warn, no hot reload | Cheap forward compatibility without a state machine |
-| D56 | Modal keys are `[V]` paste and `[C]` copy; `[A]` is never bound twice on one screen. The copy key is superseded by D72 (`[Y]`) | The design bound `[A]` to both paste and copy; only one was reachable; `[C]` implied `Ctrl+C` |
+| D56 | Modal keys are `[V]` paste and `[C]` copy; `[A]` is never bound twice on one screen. The copy key is superseded by D72 (`[Y]`), and every action is a chord since D84 | The design bound `[A]` to both paste and copy; only one was reachable; `[C]` implied `Ctrl+C` |
 | D57 | The `[2]` pane is named **Watched files** | It lists all files, not test files; the old label contradicted D5 |
 | D58 | The language list overlay is part of the MVP modal (design frame `4:6`) | User supplied the selector frame; the behaviour now has a visual reference |
 | D59 | The 159-language table is generated into the binary from a committed `trans -list-all` fixture; Robin never calls `trans -list-all` at runtime | A `bash`+`gawk` subprocess costs ~150–400 ms, which would consume the whole startup budget; the tool is frozen, so drift risk is low |
@@ -277,15 +279,15 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | D61 | Native names are indexed for search but never rendered | Arabic, Hebrew, Urdu, Pashto, Persian, Sindhi, Uyghur and Yiddish reorder inside a cell grid; a scrambled row is worse than an English name |
 | D62 | The selected pair is session-only; the config file supplies the defaults | Robin writes nothing implicitly, and rewriting TOML would destroy the user's comments |
 | D63 | An unknown language code in config warns and falls back to the default | A typo in one key must not stop Robin from launching |
-| D64 | `trans` is always invoked with `-b`; a stub test asserts it | Verbose output breaks the one-block `[2] Result` panel and the 10 s timeout budget |
+| D64 | `trans` is always invoked with `-b`; a stub test asserts it | Verbose output breaks the one-block `Result` panel and the 10 s timeout budget |
 | D65 | The overlay scrolls, opens scrolled to the current value, and keeps the selection visible | 159 entries do not fit in any terminal; opening at the top would hide the current choice |
 | D66 | Incremental, case- and diacritic-insensitive filter over code, English name, and native name | Typing three letters beats scrolling 159 rows |
 | D67 | Codes are offered exactly as `trans -list-all` reports them (`pt-BR`, `pt-PT`, `zh-CN`, `zh-TW`); short aliases such as `pt` are accepted in config only | One list, one value per language; the UI must not invent a code the tool never reported |
-| D68 | The language list's height is derived from the modal — `max_height = modal_height − 4 rows` (64 design-px at a 16-px cell pitch), floor 5 rows — anchored below the modal's header row so the panel labels stay visible, and never taken from the design's 432-px box | A fixed box wastes screen at 120×40 and clips at 80×24; anchoring below the header row is what keeps `[2] - Result` and `[T]` readable while the list is open |
+| D68 | The language list's height is derived from the modal — `max_height = modal_height − 4 rows` (64 design-px at a 16-px cell pitch), floor 5 rows — anchored below the modal's header row so the panel labels stay visible, and never taken from the design's 432-px box | A fixed box wastes screen at 120×40 and clips at 80×24; anchoring below the header row is what keeps `Result` and `Target:` readable while the list is open |
 | D69 | The language list always draws a vertical scrollbar when the filtered set exceeds the visible rows, never when it fits | 159 entries against ~16 rows is the normal case; without a scrollbar the list looks complete and hides 140 entries |
 | D70 | Figma is a design guide, not a contract: where the design disagrees with this spec, the spec wins and the design is updated afterwards | User instruction, 2026-12-02 — code decisions take precedence over illustrative mock content |
 | D71 | A diff is resolved against the repository that contains the selected file, not the session repository | The watched folder may be a different repository (D38); only the file's own repository has its diff |
-| D72 | Copy is `[Y]`; `Alt+Y`/`Ctrl+Y` work at any time, plain `y` only while the input is empty; `Alt+C` is removed; `Ctrl+C` remains the global quit (130) and is labelled as quit | `[C]` implied `Ctrl+C`, which exits; `Y` is the mnemonic for yank and matches the existing `Ctrl+Y` alias |
+| D72 | Copy is `[Alt+Y]` (and `Alt+Y`/`Ctrl+Y` at any time); plain `y` types text since D84; `Alt+C` is removed; `Ctrl+C` remains the global quit (130) and is labelled as quit | `[C]` implied `Ctrl+C`, which exits; `Y` is the mnemonic for yank and matches the existing `Ctrl+Y` alias |
 | D73 | The translator shows a permanent two-row footer with its complete key set | Discoverability must not depend on a modifier or a hidden help screen; two rows fit at 80×24 and leave the panels usable |
 | D74 | A software block cursor blinks at 500 ms: placeholder when empty, end of text when not, hidden while the language list is open | The terminal cursor is hidden globally; a software marker signals immediate typing without changing terminal state on every modal |
 | D75 | Every overlapping surface uses one opaque palette: `Rgb(35, 43, 54)` background, `Rgb(220, 227, 236)` foreground, `Rgb(76, 90, 110)` border; diff `+`/`-` tints are adjusted for contrast | A single surface separates overlays from the home screen and prevents per-modal palette drift; the diff keeps its glyph semantics |
@@ -297,6 +299,8 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | D81 | Relative watched paths resolve against the repository root (the start directory outside a repo), with `~` expanded, in `--watch`, `watch_root`, and `[A]`; config accepts relative paths | One anchor, matching Round 3 Q5; the repository root is the stable project reference the user sees |
 | D82 | A contextual shortcut pane sits in the third column below Git log, at the height of Tools and the system monitor, using two compact columns at 120×40 and one at 80×24 | Discoverability must not require a new key or a new surface; the fixed height preserves the home layout |
 | D83 | The shortcut pane follows the active surface: the focused home pane normally, and the diff, translator, or language list while one owns the keyboard | A guide that describes a pane the keyboard is not talking to is worse than no guide |
+| D84 | Every translator action is a chord — `Alt+S` source, `Alt+T` target, `Alt+V` paste, `Alt+Y` copy (plus `Ctrl+Y`); plain letters always type, with no empty-input special case | The modal is a text field: a sentence can start with `S`, `T`, `V`, or `Y`, and the first keystroke opened a list instead of typing (supersedes the D56/D72 empty-input rule) |
+| D85 | The translator panels are titled `Original` and `Result`, without the `[1]`/`[2]` prefixes, and the language rows carry no key hint | The numbers are the home-pane navigation keys; on a two-panel modal they imply a switch that does not exist, and the permanent footer already lists the keys |
 
 ## 11. Risks
 
@@ -328,6 +332,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | The blinking cursor can distract or waste CPU | Idle CPU budget exceeded | Driven by the existing 250 ms tick; no extra thread; 500 ms period |
 | The shortcut guide can drift from the real key map | The guide lies and the user learns wrong keys | One key-map table used by both the handler and the renderer; AC-42 asserts the guide against it |
 | Changing the copy key is a breaking key-map change | A user presses `C` and loses the result | `Ctrl+C` is labelled quit everywhere; release note; README updated in the same change |
+| Chord hints widen every translator label | A hint or a language name clips at 80×24 | The footer is measured at both sizes in tests; the language rows carry no hint, only the footer does |
 | Wrapping rows to 3 lines complicates scroll math | Selection or offset off by one; rows clipped | Offset in rendered lines; tests for 1-, 2-, and 3-line rows at 80×24 |
 | Resolving CLI paths against the repository root can surprise shell users | The wrong folder is watched | Documented; `--diagnostics` prints the resolved absolute path; the status line echoes it after a change |
 
@@ -365,6 +370,13 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 
 *No open questions; revision 3 is approved (2026-12-07).*
 
+**Revision 4** (2026-12-08)
+
+- [x] O20: ~~Do `S`, `T`, `V`, and `Y` stay plain keys while the input is empty?~~ — **no; all four are chords** (D84).
+- [x] O21: ~~Do the translator headers keep their pane numbers?~~ — **no; `Original` and `Result`, no prefix** (D85).
+
+*No open questions; revision 4 is approved (2026-12-08).*
+
 ## 13. Change log
 
 | Date | Change | Reason |
@@ -381,6 +393,7 @@ The shortcut guide and the modal surface are code-first additions; the Figma fil
 | 2026-12-02 | **Revision 2 approved.** Language list sized from the modal (`− 4 rows`) with a mandatory scrollbar; Figma demoted to a guide that follows code decisions; R25–R26, AC-29–AC-30, D68–D70 | User: disregard the design's `pt`/`pt-BR`, missing scrollbar, and fixed height; the list must scroll and be 64 px shorter than its container |
 | 2026-12-03 | **Fix.** A `[2]` diff is resolved against the repository that contains the file; watching another repository no longer reports "outside the repository"; D71, AC-31 | Live bug report: `--watch /home/george/Projects/Current/T` showed no diff for `fodase.txt` although `git diff` had output |
 | 2026-12-07 | **Revision 3 approved.** Translator key footer and blinking cursor; `[Y]` replaces `[C]` for copy; one bluish-gray surface for all overlays; live tree/git refresh with preserved state; persistent watched-change markers; relative paths wrapped to 3 lines; relative watched paths; contextual shortcut guide; R27–R37, AC-32–AC-44, D72–D83 | User report: copy looked like `Ctrl+C`, hints were undiscoverable, only `[2]` was live, long names were cut, relative paths and a change marker were missing |
+| 2026-12-08 | **Revision 4 approved.** Translator panels renamed `Original`/`Result` (no `[1]`/`[2]`); `S`/`T`/`V`/`Y` become `Alt+S`/`Alt+T`/`Alt+V`/`Alt+Y` and plain letters always type; AC-45, AC-46, D84, D85 | User report: the numbers implied a panel switch that does not exist, and a sentence starting with S or T opened the language list instead of typing |
 
 ## Appendix A — Supported languages (159)
 

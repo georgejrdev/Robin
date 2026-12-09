@@ -9,7 +9,7 @@ Robin is a keyboard-first terminal workbench for a Linux repository: a file tree
 - `[1]`, `[4]`, and `[5]` stay live: file events refresh them within a second, and a short poll (5 s for the tree, 2 s for git) covers anything the watcher misses. The tree keeps its collapsed folders and selection across refreshes.
 - The shortcut guide follows the active surface — the focused pane, or the overlay that owns the keyboard — and lists that surface's keys in two columns at 120×40 and one at 80×24.
 - A diff overlay (`d` or `Enter`) renders the working-tree diff for the selected file, resolved against the repository that contains it — so `--watch` on another repository still shows that repository's diff.
-- A translator modal with independent source (`S`) and target (`T`) selectors over 159 languages, paste, translate, and copy. Its bottom rows always list the bound keys, and the input shows a blinking cursor.
+- A translator modal with independent source (`Alt+S`) and target (`Alt+T`) selectors over 159 languages, paste, translate, and copy. Its bottom rows always list the bound keys, and the input shows a blinking cursor.
 - Every overlay (translator, language list, folder prompt, diff) shares one opaque bluish-gray surface, so the screen behind it never shows through.
 - Git is optional: without a repository the git panes degrade with a message instead of failing.
 
@@ -92,14 +92,14 @@ The guide below `[5]` lists the keys bound to the surface that currently owns th
 | --- | --- |
 | `Enter` | Translate |
 | `Esc` | Close the modal |
-| `Alt+V` / `Ctrl+V` (or `v` while the input is empty) | Paste and translate |
-| `Alt+Y` / `Ctrl+Y` (or `y` while the input is empty) | Copy the result |
-| `Alt+S` (or `s` while empty) | Source language list |
-| `Alt+T` (or `t` while empty) | Target language list |
+| `Alt+V` / `Ctrl+V` | Paste and translate |
+| `Alt+Y` / `Ctrl+Y` | Copy the result |
+| `Alt+S` | Source language list |
+| `Alt+T` | Target language list |
 | `Ctrl+U` | Clear the input |
 | `Ctrl-C` | Quit (exit 130) |
 
-Plain `v`, `y`, `s`, and `t` act only while the input is empty; once there is text they type normally. Use the Alt/Ctrl chords at any time. `Ctrl-C` always quits, so use `Alt+Y` or `Ctrl+Y` to copy. There is no `Alt+C`: the old copy chord is gone. The modal's last two rows repeat these keys, and the cursor blinks at the end of the input.
+Every action is a chord: plain `v`, `y`, `s`, and `t` always type, because a sentence can start with any of them. `Ctrl-C` always quits, so use `Alt+Y` or `Ctrl+Y` to copy. There is no `Alt+C`: the old copy chord is gone. The modal's last two rows repeat these keys, and the cursor blinks at the end of the input.
 
 ### Language list
 

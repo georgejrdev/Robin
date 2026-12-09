@@ -185,19 +185,19 @@ const TRANSLATOR: &[Shortcut] = &[
         action: "close",
     },
     Shortcut {
-        key: "V",
+        key: "Alt+V",
         action: "paste",
     },
     Shortcut {
-        key: "Y",
+        key: "Alt+Y",
         action: "copy",
     },
     Shortcut {
-        key: "S",
+        key: "Alt+S",
         action: "source",
     },
     Shortcut {
-        key: "T",
+        key: "Alt+T",
         action: "target",
     },
     Shortcut {
@@ -297,12 +297,16 @@ mod tests {
     }
 
     #[test]
-    fn should_list_the_copy_key_as_y_when_describing_the_translator() {
+    fn should_list_the_copy_key_as_alt_y_when_describing_the_translator() {
         // Act
         let (_, shortcuts) = Surface::Translator.guide();
 
         // Assert
-        assert!(shortcuts.iter().any(|item| item.key == "Y"));
-        assert!(!shortcuts.iter().any(|item| item.key == "C"));
+        assert!(shortcuts.iter().any(|item| item.key == "Alt+Y"));
+        assert!(
+            !shortcuts
+                .iter()
+                .any(|item| item.key == "C" || item.key == "Alt+C")
+        );
     }
 }
