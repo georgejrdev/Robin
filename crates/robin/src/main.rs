@@ -24,7 +24,7 @@ use robin_adapters::git::GitCli;
 use robin_adapters::monitor::SysMonitor;
 use robin_adapters::translator::TransCli;
 use robin_adapters::watch::NotifyWatcher;
-use robin_core::config::{Config, ConfigWarning, LoadedConfig};
+use robin_core::config::{Config, ConfigWarning, LoadedConfig, expand_home};
 use robin_core::sanitize::external_text;
 use robin_tui::app::{App, Session};
 use robin_tui::run::Runtime;
@@ -77,8 +77,12 @@ fn run() -> i32 {
     let repository = discover_repo(&start);
     let in_repo = repository.is_some();
     let repo_root = repository.unwrap_or_else(|| start.clone());
+    let home = env::var_os("HOME").map(PathBuf::from);
 
-    let cli_watch = cli.watch.as_deref().map(|path| absolute(path, &cwd));
+    let cli_watch = cli
+        .watch
+        .as_deref()
+        .map(|path| resolve_watch(&path.to_string_lossy(), &repo_root, home.as_deref()));
 
     let loaded = read_config(cli.config.as_deref());
     let config_path = loaded.path.clone();
@@ -104,7 +108,7 @@ fn run() -> i32 {
 
     let watch_root = config
         .watch_root()
-        .map(Path::to_path_buf)
+        .map(|raw| resolve_watch(&raw.to_string_lossy(), &repo_root, home.as_deref()))
         .unwrap_or_else(|| repo_root.clone());
 
     for warning in &warnings {
@@ -196,6 +200,17 @@ fn absolute(path: &Path, cwd: &Path) -> PathBuf {
     };
 
     joined.canonicalize().unwrap_or(joined)
+}
+
+/// Expands a leading `~` and makes `raw` absolute against `base`.
+///
+/// The composition root resolves every watched path against the repository
+/// root (D81), so `--watch`, `ROBIN_WATCH_ROOT`, and `watch_root` share one
+/// rule. Existence is not required; a path that does not canonicalise is kept
+/// as the joined path.
+fn resolve_watch(raw: &str, base: &Path, home: Option<&Path>) -> PathBuf {
+    let expanded = expand_home(raw, home);
+    absolute(&expanded, base)
 }
 
 /// Finds the repository root, or `None` when git is missing or says no.
@@ -293,6 +308,37 @@ mod tests {
     fn should_keep_an_absolute_watch_path() {
         // Act
         let path = absolute(Path::new("/var/log"), Path::new("/tmp/project"));
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/var/log"));
+    }
+
+    #[test]
+    fn should_resolve_a_relative_watch_path_against_the_repository_root() {
+        // Act
+        let path = resolve_watch("subdir", Path::new("/repo"), None);
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/repo/subdir"));
+    }
+
+    #[test]
+    fn should_expand_a_tilde_watch_path_before_resolving_it() {
+        // Act
+        let path = resolve_watch("~/logs", Path::new("/repo"), Some(Path::new("/home/user")));
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/home/user/logs"));
+    }
+
+    #[test]
+    fn should_keep_an_absolute_watch_path_when_it_is_resolved() {
+        // Act
+        let path = resolve_watch(
+            "/var/log",
+            Path::new("/repo"),
+            Some(Path::new("/home/user")),
+        );
 
         // Assert
         assert_eq!(path, PathBuf::from("/var/log"));

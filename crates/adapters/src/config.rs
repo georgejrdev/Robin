@@ -301,7 +301,7 @@ timeout_seconds = 30
     }
 
     #[test]
-    fn should_reject_the_watch_root_when_it_is_relative() {
+    fn should_store_the_watch_root_when_it_is_relative() {
         // Arrange
         let (_directory, file) = write("watch_root = \"project\"\n");
 
@@ -309,8 +309,8 @@ timeout_seconds = 30
         let loaded = file.read();
 
         // Assert
-        assert!(loaded.config.watch_root().is_none());
-        assert!(loaded.warnings.iter().any(|warning| matches!(
+        assert_eq!(loaded.config.watch_root(), Some(Path::new("project")));
+        assert!(!loaded.warnings.iter().any(|warning| matches!(
             warning,
             ConfigWarning::InvalidValue {
                 key: "watch_root",

@@ -33,41 +33,29 @@ pub struct TreeState {
 impl TreeState {
     /// Builds a tree from the files below `root`.
     pub fn new(root: &Path, files: &[PathBuf]) -> Self {
-        let mut children: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
-        let mut directories = HashSet::new();
-
-        for file in files {
-            let Some(relative) = file.strip_prefix(root).ok() else {
-                continue;
-            };
-
-            let mut parent = root.to_path_buf();
-            for component in relative.components() {
-                let child = parent.join(component);
-                children
-                    .entry(parent.clone())
-                    .or_default()
-                    .insert(child.clone());
-
-                if child != *file {
-                    directories.insert(child.clone());
-                }
-
-                parent = child;
-            }
-        }
-
-        let mut state = Self {
-            children,
-            directories,
-            collapsed: HashSet::new(),
-            rows: Vec::new(),
-            selected: 0,
-            offset: 0,
-        };
-        state.rebuild(root);
-
+        let mut state = Self::default();
+        state.reload(root, files);
         state
+    }
+
+    /// Re-derives the hierarchy from `files`, preserving the user's place.
+    ///
+    /// Collapsed directories, the selected path (or the nearest surviving row
+    /// when it disappeared), and the scroll offset survive the refresh (D78).
+    pub fn reload(&mut self, root: &Path, files: &[PathBuf]) {
+        let previous_selected = self.selected_path().map(Path::to_path_buf);
+        let previous_index = self.selected;
+        let previous_offset = self.offset;
+
+        let (children, directories) = hierarchy(root, files);
+        self.children = children;
+        self.directories = directories;
+
+        self.rebuild(root);
+        self.selected = previous_selected
+            .and_then(|path| self.rows.iter().position(|row| row.path == path))
+            .unwrap_or_else(|| previous_index.min(self.rows.len().saturating_sub(1)));
+        self.offset = previous_offset.min(self.rows.len().saturating_sub(1));
     }
 
     /// Returns the visible rows.
@@ -203,6 +191,38 @@ impl TreeState {
             }
         }
     }
+}
+
+/// Builds the parent → children map and the directory set from `files`.
+fn hierarchy(
+    root: &Path,
+    files: &[PathBuf],
+) -> (BTreeMap<PathBuf, BTreeSet<PathBuf>>, HashSet<PathBuf>) {
+    let mut children: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut directories = HashSet::new();
+
+    for file in files {
+        let Some(relative) = file.strip_prefix(root).ok() else {
+            continue;
+        };
+
+        let mut parent = root.to_path_buf();
+        for component in relative.components() {
+            let child = parent.join(component);
+            children
+                .entry(parent.clone())
+                .or_default()
+                .insert(child.clone());
+
+            if child != *file {
+                directories.insert(child.clone());
+            }
+
+            parent = child;
+        }
+    }
+
+    (children, directories)
 }
 
 #[cfg(test)]
@@ -345,5 +365,83 @@ mod tests {
 
         // Assert
         assert!(tree.rows().is_empty());
+    }
+
+    #[test]
+    fn should_keep_a_collapsed_directory_when_reloading() {
+        // Arrange: collapse `src`.
+        let (root, files) = files();
+        let mut tree = TreeState::new(&root, &files);
+        tree.move_cursor(1);
+        tree.toggle(&root);
+
+        // Act
+        tree.reload(&root, &files);
+
+        // Assert
+        assert!(tree.is_path_collapsed(&root.join("src")));
+        assert!(
+            !tree
+                .rows()
+                .iter()
+                .any(|row| row.path == root.join("src/main.rs"))
+        );
+    }
+
+    #[test]
+    fn should_keep_the_selected_path_when_a_file_is_inserted_above_it() {
+        // Arrange: select `src/main.rs` (index 3).
+        let (root, files) = files();
+        let mut tree = TreeState::new(&root, &files);
+        tree.move_cursor(3);
+        let selected = tree.selected_path().map(Path::to_path_buf);
+        assert_eq!(selected, Some(root.join("src/main.rs")));
+
+        let mut updated = files.clone();
+        updated.push(root.join("AAA.md"));
+
+        // Act
+        tree.reload(&root, &updated);
+
+        // Assert
+        assert_eq!(tree.selected_path().map(Path::to_path_buf), selected);
+    }
+
+    #[test]
+    fn should_fall_back_to_the_nearest_row_when_the_selected_path_is_removed() {
+        // Arrange: select the last row, then remove it.
+        let (root, files) = files();
+        let mut tree = TreeState::new(&root, &files);
+        tree.move_to(true);
+        let removed = root.join("target/debug/build.log");
+        let updated: Vec<PathBuf> = files.into_iter().filter(|path| path != &removed).collect();
+
+        // Act
+        tree.reload(&root, &updated);
+
+        // Assert: the selection clamps to the last surviving row, and the
+        // directory that only existed because of the removed file is gone.
+        assert_eq!(tree.selected(), tree.rows().len() - 1);
+        assert_eq!(
+            tree.selected_path().map(Path::to_path_buf),
+            Some(root.join("src/main.rs"))
+        );
+    }
+
+    #[test]
+    fn should_clamp_the_offset_when_the_tree_shrinks() {
+        // Arrange: scroll near the bottom, then shrink the tree to one row.
+        let (root, files) = files();
+        let mut tree = TreeState::new(&root, &files);
+        tree.move_to(true);
+        tree.ensure_visible(2);
+        let updated = vec![root.join("README.md")];
+
+        // Act
+        tree.reload(&root, &updated);
+
+        // Assert
+        assert_eq!(tree.rows().len(), 1);
+        assert_eq!(tree.offset(), 0);
     }
 }

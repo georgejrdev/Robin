@@ -6,6 +6,7 @@
 //! performed by the runtime on a worker thread. The runtime feeds results back
 //! as [`Message`]s, so this module stays synchronous and testable.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,8 +28,26 @@ use crate::tree::TreeState;
 /// How often the machine monitor is sampled (AC-8).
 const METRIC_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How long a git change may wait before the panes refresh.
-const GIT_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the tree is refreshed when nothing changes (D76).
+const TREE_POLL: Duration = Duration::from_secs(5);
+
+/// How often the git panes are refreshed when nothing changes (D76).
+const GIT_POLL: Duration = Duration::from_secs(2);
+
+/// The fast path after a filesystem event, once the debounce has settled.
+const EVENT_DELAY: Duration = Duration::from_millis(250);
+
+/// How often the translator's software cursor blinks (D74).
+const CURSOR_INTERVAL: Duration = Duration::from_millis(500);
+
+/// What happened to a watched file since it was last seen (R34, D79).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeMark {
+    /// The file was modified.
+    Modified,
+    /// The file was created.
+    Created,
+}
 
 /// A home-screen pane, in the order Tab visits them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +225,10 @@ pub struct TranslatorState {
     pub generation: u64,
     /// A clipboard or copy status shown under the output.
     pub message: Option<String>,
+    /// Whether the software cursor is in its visible half of the blink (D74).
+    pub(crate) cursor_on: bool,
+    /// When the cursor last changed phase.
+    cursor_toggled: Option<Instant>,
 }
 
 impl Default for TranslatorState {
@@ -216,6 +239,8 @@ impl Default for TranslatorState {
             list: None,
             generation: 0,
             message: None,
+            cursor_on: true,
+            cursor_toggled: None,
         }
     }
 }
@@ -255,6 +280,8 @@ pub enum Action {
     },
     /// Stop the current watch and start one on this folder.
     StartWatch(PathBuf),
+    /// Start a second watch over the repository root for `[1]` (R31).
+    StartRepoWatch(PathBuf),
     /// Re-read the git status and log.
     RefreshGit,
 }
@@ -266,8 +293,10 @@ pub enum Message {
     Key(KeyEvent),
     /// The periodic timer.
     Tick(Instant),
-    /// A debounced filesystem change.
+    /// A debounced filesystem change under the watched root.
     Watch(WatchEvent),
+    /// A debounced filesystem change under the repository root (R31).
+    RepoWatch(WatchEvent),
     /// The repository tree was listed.
     Tree(Result<Vec<PathBuf>, CatalogError>),
     /// The watched folder was listed.
@@ -331,6 +360,7 @@ pub struct App {
     pub(crate) watched_state: LoadState<()>,
     pub(crate) watched_selected: usize,
     pub(crate) watched_offset: usize,
+    pub(crate) watched_changes: BTreeMap<PathBuf, ChangeMark>,
 
     pub(crate) git_status: LoadState<GitStatus>,
     pub(crate) git_log: LoadState<GitLog>,
@@ -340,7 +370,11 @@ pub struct App {
     pub(crate) metrics: Option<Metrics>,
     pub(crate) metrics_error: Option<String>,
     last_metrics: Option<Instant>,
+    tree_dirty: bool,
+    tree_refreshing: bool,
+    last_tree_refresh: Option<Instant>,
     git_dirty: bool,
+    git_refreshing: bool,
     last_git_refresh: Option<Instant>,
 
     pub(crate) translator: TranslatorState,
@@ -379,6 +413,7 @@ impl App {
             watched_state: LoadState::Loading,
             watched_selected: 0,
             watched_offset: 0,
+            watched_changes: BTreeMap::new(),
             git_status: LoadState::Loading,
             git_log: LoadState::Loading,
             status_offset: 0,
@@ -386,8 +421,12 @@ impl App {
             metrics: None,
             metrics_error: None,
             last_metrics: None,
+            tree_dirty: false,
+            tree_refreshing: false,
+            last_tree_refresh: Some(Instant::now()),
             git_dirty: false,
-            last_git_refresh: None,
+            git_refreshing: false,
+            last_git_refresh: Some(Instant::now()),
             translator: TranslatorState::default(),
             list_viewport: 10,
             diff: None,
@@ -427,6 +466,7 @@ impl App {
         self.watched_state = LoadState::Loading;
         self.watched_selected = 0;
         self.watched_offset = 0;
+        self.watched_changes.clear();
         self.status = None;
     }
 
@@ -451,11 +491,16 @@ impl App {
             Message::Key(key) => self.on_key(key),
             Message::Tick(now) => self.on_tick(now),
             Message::Watch(event) => self.on_watch(event),
+            Message::RepoWatch(event) => {
+                self.mark_dirty(event.path());
+                Vec::new()
+            }
             Message::Tree(result) => {
-                self.tree = match result {
-                    Ok(files) => LoadState::Ready(TreeState::new(&self.repo_root, &files)),
-                    Err(error) => LoadState::Failed(error.to_string()),
-                };
+                self.tree_refreshing = false;
+                match result {
+                    Ok(files) => self.on_tree(&files),
+                    Err(error) => self.on_tree_error(error),
+                }
                 Vec::new()
             }
             Message::WatchRoot(root) => {
@@ -483,11 +528,12 @@ impl App {
                 Vec::new()
             }
             Message::GitStatus(result) => {
-                self.git_status = load(result);
+                refresh(&mut self.git_status, result, &mut self.status);
                 Vec::new()
             }
             Message::GitLog(result) => {
-                self.git_log = load(result);
+                self.git_refreshing = false;
+                refresh(&mut self.git_log, result, &mut self.status);
                 Vec::new()
             }
             Message::Diff { path, result } => self.on_diff(path, result),
@@ -592,14 +638,9 @@ impl App {
                     return Vec::new();
                 }
 
-                let path = PathBuf::from(raw);
-                let path = if path.is_absolute() {
-                    path
-                } else {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| PathBuf::from("."))
-                        .join(path)
-                };
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let path =
+                    robin_core::config::resolve_watch_path(&raw, &self.repo_root, home.as_deref());
                 return vec![Action::StartWatch(path)];
             }
             KeyCode::Backspace => {
@@ -621,7 +662,7 @@ impl App {
         match self.focus {
             Pane::Watched => {
                 self.prompt = Some(Prompt {
-                    label: "New watched folder (absolute path)".to_owned(),
+                    label: "New watched folder (path relative to the repository root)".to_owned(),
                     buffer: String::new(),
                 });
                 Vec::new()
@@ -655,6 +696,7 @@ impl App {
                     } else {
                         (self.watched_selected + delta as usize).min(last)
                     };
+                    self.clear_selected_mark();
                 }
             }
             Pane::GitStatus => {
@@ -686,6 +728,7 @@ impl App {
             Pane::Watched => {
                 if !self.watched.is_empty() {
                     self.watched_selected = if end { self.watched.len() - 1 } else { 0 };
+                    self.clear_selected_mark();
                 }
             }
             Pane::GitStatus => self.status_offset = if end { usize::MAX } else { 0 },
@@ -757,7 +800,10 @@ impl App {
                 .watched
                 .get(self.watched_selected)
                 .cloned()
-                .map_or_else(Vec::new, |path| self.open_diff(path)),
+                .map_or_else(Vec::new, |path| {
+                    self.watched_changes.remove(&path);
+                    self.open_diff(path)
+                }),
             _ => Vec::new(),
         }
     }
@@ -837,13 +883,13 @@ impl App {
                 }
                 KeyCode::Char(character) => {
                     // The modal is also a text field, so the design's `[V]`,
-                    // `[C]`, `[S]`, and `[T]` hints act only while the input is
+                    // `[Y]`, `[S]`, and `[T]` hints act only while the input is
                     // empty. Once there is text, a plain letter types; the
-                    // Alt/Ctrl chords below always act (D56, AC-9, AC-23).
+                    // Alt/Ctrl chords below always act (D56, D72, AC-9).
                     if self.translator.input.is_empty() {
                         match character.to_ascii_lowercase() {
                             'v' => return self.paste(),
-                            'c' => return self.copy(),
+                            'y' => return self.copy(),
                             's' => {
                                 self.open_language_list(LanguageSlot::Source);
                                 return Vec::new();
@@ -875,7 +921,7 @@ impl App {
             {
                 match character.to_ascii_lowercase() {
                     'v' => self.paste(),
-                    'c' | 'y' => self.copy(),
+                    'y' => self.copy(),
                     's' => {
                         self.open_language_list(LanguageSlot::Source);
                         Vec::new()
@@ -1024,6 +1070,8 @@ impl App {
     }
 
     fn on_watch(&mut self, event: WatchEvent) -> Vec<Action> {
+        self.mark_dirty(event.path());
+
         if !event.path().starts_with(&self.watch_root) {
             return Vec::new();
         }
@@ -1034,11 +1082,13 @@ impl App {
         match event.kind() {
             WatchEventKind::Removed => {
                 self.watched.retain(|candidate| candidate != &path);
+                self.watched_changes.remove(&path);
             }
             WatchEventKind::Created | WatchEventKind::Modified => match self.files.probe(&path) {
                 Ok(_) | Err(FileError::Unreadable { .. }) => {
                     self.watched.retain(|candidate| candidate != &path);
-                    self.watched.insert(0, path);
+                    self.watched.insert(0, path.clone());
+                    self.mark_change(&path, event.kind());
                 }
                 Err(FileError::NotAFile) => return Vec::new(),
             },
@@ -1056,9 +1106,70 @@ impl App {
         self.watched_selected = self
             .watched_selected
             .min(self.watched.len().saturating_sub(1));
-        self.git_dirty = true;
 
         Vec::new()
+    }
+
+    /// Marks the loads the runtime queues at startup as in flight (R33).
+    ///
+    /// The first frame is drawn before the worker answers, so without this a
+    /// filesystem event in the first 250 ms would queue a second walk or git
+    /// run on top of the one already running.
+    pub(crate) fn mark_initial_refreshes(&mut self) {
+        self.tree_refreshing = true;
+        self.git_refreshing = true;
+    }
+
+    /// Marks the panes a filesystem event may have invalidated (D76).
+    fn mark_dirty(&mut self, path: &Path) {
+        if path.starts_with(&self.repo_root) {
+            self.tree_dirty = true;
+        }
+        self.git_dirty = true;
+    }
+
+    /// Records what happened to a watched file (R34, D79).
+    fn mark_change(&mut self, path: &Path, kind: WatchEventKind) {
+        match kind {
+            WatchEventKind::Created => {
+                self.watched_changes
+                    .insert(path.to_path_buf(), ChangeMark::Created);
+            }
+            // A creation keeps its marker: `N` is the more useful fact.
+            WatchEventKind::Modified => {
+                self.watched_changes
+                    .entry(path.to_path_buf())
+                    .or_insert(ChangeMark::Modified);
+            }
+            WatchEventKind::Removed => {
+                self.watched_changes.remove(path);
+            }
+        }
+    }
+
+    /// Clears the mark of the row the cursor is on (D79).
+    fn clear_selected_mark(&mut self) {
+        if self.focus != Pane::Watched {
+            return;
+        }
+        if let Some(path) = self.watched.get(self.watched_selected).cloned() {
+            self.watched_changes.remove(&path);
+        }
+    }
+
+    fn on_tree(&mut self, files: &[PathBuf]) {
+        match &mut self.tree {
+            LoadState::Ready(tree) => tree.reload(&self.repo_root, files),
+            _ => self.tree = LoadState::Ready(TreeState::new(&self.repo_root, files)),
+        }
+    }
+
+    fn on_tree_error(&mut self, error: CatalogError) {
+        if self.tree.ready().is_some() {
+            self.status = Some(error.to_string());
+            return;
+        }
+        self.tree = LoadState::Failed(error.to_string());
     }
 
     fn on_tick(&mut self, now: Instant) -> Vec<Action> {
@@ -1078,24 +1189,63 @@ impl App {
             self.last_metrics = Some(now);
         }
 
-        if self.git_dirty
-            && self
-                .last_git_refresh
-                .is_none_or(|last| now.saturating_duration_since(last) >= GIT_REFRESH_INTERVAL)
-        {
+        self.blink_cursor(now);
+
+        if !self.tree_refreshing && self.tree_due(now) {
+            self.tree_dirty = false;
+            self.tree_refreshing = true;
+            self.last_tree_refresh = Some(now);
+            actions.push(Action::LoadTree);
+        }
+
+        if !self.git_refreshing && self.git_due(now) {
             self.git_dirty = false;
+            self.git_refreshing = true;
             self.last_git_refresh = Some(now);
             actions.push(Action::RefreshGit);
         }
 
         actions
     }
+
+    /// Returns whether a tree walk is due now (D76).
+    fn tree_due(&self, now: Instant) -> bool {
+        let elapsed = self.since(self.last_tree_refresh, now);
+        elapsed >= TREE_POLL || (self.tree_dirty && elapsed >= EVENT_DELAY)
+    }
+
+    /// Returns whether a git refresh is due now (D76).
+    fn git_due(&self, now: Instant) -> bool {
+        let elapsed = self.since(self.last_git_refresh, now);
+        elapsed >= GIT_POLL || (self.git_dirty && elapsed >= EVENT_DELAY)
+    }
+
+    fn since(&self, last: Option<Instant>, now: Instant) -> Duration {
+        last.map_or(Duration::MAX, |last| now.saturating_duration_since(last))
+    }
+
+    /// Flips the translator's software cursor every 500 ms (D74).
+    fn blink_cursor(&mut self, now: Instant) {
+        if let Some(last) = self.translator.cursor_toggled
+            && now.saturating_duration_since(last) < CURSOR_INTERVAL
+        {
+            return;
+        }
+
+        self.translator.cursor_on = !self.translator.cursor_on;
+        self.translator.cursor_toggled = Some(now);
+    }
 }
 
-fn load<T>(result: Result<T, GitError>) -> LoadState<T> {
+/// Applies a git refresh, keeping the last good content on failure (R33).
+///
+/// A pane that already shows data keeps it and reports the cause in the
+/// status line; only a pane that never loaded becomes `Failed`.
+fn refresh<T>(state: &mut LoadState<T>, result: Result<T, GitError>, status: &mut Option<String>) {
     match result {
-        Ok(value) => LoadState::Ready(value),
-        Err(error) => LoadState::Failed(error.to_string()),
+        Ok(value) => *state = LoadState::Ready(value),
+        Err(error) if state.ready().is_some() => *status = Some(error.to_string()),
+        Err(error) => *state = LoadState::Failed(error.to_string()),
     }
 }
 
@@ -1443,7 +1593,7 @@ mod tests {
         app.modal = Modal::Translator;
 
         // Act
-        app.on_message(Message::Key(chord(KeyCode::Char('c'), KeyModifiers::ALT)));
+        app.on_message(Message::Key(chord(KeyCode::Char('y'), KeyModifiers::ALT)));
 
         // Assert: the fake recorded the write.
         assert!(app.translator.message.is_some());
@@ -1608,5 +1758,439 @@ mod tests {
 
         // Assert
         assert_eq!(list.slot(), LanguageSlot::Source);
+    }
+
+    #[test]
+    fn should_refresh_git_when_the_poll_interval_passes_without_an_event() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+
+        // Act
+        let actions = app.on_message(Message::Tick(start + Duration::from_secs(2)));
+
+        // Assert
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::RefreshGit))
+        );
+    }
+
+    #[test]
+    fn should_refresh_the_tree_when_the_poll_interval_passes() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+
+        // Act
+        let actions = app.on_message(Message::Tick(start + Duration::from_secs(5)));
+
+        // Assert
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadTree))
+        );
+    }
+
+    #[test]
+    fn should_not_start_a_second_tree_walk_while_one_is_running() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+        let first = app.on_message(Message::Tick(start + Duration::from_secs(5)));
+
+        // Act
+        let second = app.on_message(Message::Tick(start + Duration::from_secs(10)));
+
+        // Assert
+        assert!(
+            first
+                .iter()
+                .any(|action| matches!(action, Action::LoadTree))
+        );
+        assert!(
+            !second
+                .iter()
+                .any(|action| matches!(action, Action::LoadTree))
+        );
+    }
+
+    #[test]
+    fn should_keep_the_rows_when_a_tree_refresh_fails() {
+        // Arrange
+        let mut app = app();
+        app.on_message(Message::Tree(Ok(vec![PathBuf::from("/repo/a.txt")])));
+        assert_eq!(app.tree.ready().map(|tree| tree.rows().len()), Some(1));
+
+        // Act
+        app.on_message(Message::Tree(Err(CatalogError::NotFound)));
+
+        // Assert
+        assert_eq!(app.tree.ready().map(|tree| tree.rows().len()), Some(1));
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn should_report_a_tree_failure_when_nothing_was_loaded_yet() {
+        // Arrange
+        let mut app = app();
+
+        // Act
+        app.on_message(Message::Tree(Err(CatalogError::NotFound)));
+
+        // Assert
+        assert!(matches!(app.tree, LoadState::Failed(_)));
+    }
+
+    #[test]
+    fn should_mark_a_created_file_when_the_watcher_reports_a_creation() {
+        // Arrange
+        let mut app = app();
+        app.watched_state = LoadState::Ready(());
+
+        // Act
+        app.on_message(Message::Watch(WatchEvent::new(
+            WatchEventKind::Created,
+            "/repo/new.txt",
+        )));
+
+        // Assert
+        assert_eq!(
+            app.watched_changes.get(Path::new("/repo/new.txt")),
+            Some(&ChangeMark::Created)
+        );
+    }
+
+    #[test]
+    fn should_mark_a_modified_file_when_the_watcher_reports_a_modification() {
+        // Arrange
+        let mut app = app();
+        app.watched_state = LoadState::Ready(());
+
+        // Act
+        app.on_message(Message::Watch(WatchEvent::new(
+            WatchEventKind::Modified,
+            "/repo/a.txt",
+        )));
+
+        // Assert
+        assert_eq!(
+            app.watched_changes.get(Path::new("/repo/a.txt")),
+            Some(&ChangeMark::Modified)
+        );
+    }
+
+    #[test]
+    fn should_keep_the_created_marker_when_the_file_is_modified_again() {
+        // Arrange
+        let mut app = app();
+        app.watched_state = LoadState::Ready(());
+        app.on_message(Message::Watch(WatchEvent::new(
+            WatchEventKind::Created,
+            "/repo/new.txt",
+        )));
+
+        // Act
+        app.on_message(Message::Watch(WatchEvent::new(
+            WatchEventKind::Modified,
+            "/repo/new.txt",
+        )));
+
+        // Assert
+        assert_eq!(
+            app.watched_changes.get(Path::new("/repo/new.txt")),
+            Some(&ChangeMark::Created)
+        );
+    }
+
+    #[test]
+    fn should_clear_the_marker_when_the_row_is_selected() {
+        // Arrange
+        let mut app = app();
+        app.focus = Pane::Watched;
+        app.watched = vec![PathBuf::from("/repo/a.txt"), PathBuf::from("/repo/b.txt")];
+        app.watched_state = LoadState::Ready(());
+        app.watched_changes
+            .insert(PathBuf::from("/repo/b.txt"), ChangeMark::Modified);
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('j'))));
+
+        // Assert
+        assert!(!app.watched_changes.contains_key(Path::new("/repo/b.txt")));
+    }
+
+    #[test]
+    fn should_clear_the_marker_when_the_file_is_opened() {
+        // Arrange
+        let mut app = app();
+        app.focus = Pane::Watched;
+        app.watched = vec![PathBuf::from("/repo/a.txt")];
+        app.watched_state = LoadState::Ready(());
+        app.watched_changes
+            .insert(PathBuf::from("/repo/a.txt"), ChangeMark::Created);
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Enter)));
+
+        // Assert
+        assert!(app.watched_changes.is_empty());
+    }
+
+    #[test]
+    fn should_copy_when_y_is_pressed_on_an_empty_input() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+        app.translator.output = Output::Done("olá".to_owned());
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('y'))));
+
+        // Assert
+        assert!(app.translator.message.is_some());
+        assert_eq!(app.translator.input, "");
+    }
+
+    #[test]
+    fn should_copy_when_ctrl_y_is_pressed_at_any_time() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+        app.translator.input = "texto".to_owned();
+        app.translator.output = Output::Done("olá".to_owned());
+
+        // Act
+        app.on_message(Message::Key(chord(
+            KeyCode::Char('y'),
+            KeyModifiers::CONTROL,
+        )));
+
+        // Assert
+        assert!(app.translator.message.is_some());
+        assert_eq!(app.translator.input, "texto");
+    }
+
+    #[test]
+    fn should_type_y_when_the_input_already_has_text() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+        app.translator.input = "a".to_owned();
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('y'))));
+
+        // Assert
+        assert_eq!(app.translator.input, "ay");
+    }
+
+    #[test]
+    fn should_not_copy_when_alt_c_is_pressed() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Translator;
+        app.translator.output = Output::Done("olá".to_owned());
+
+        // Act
+        app.on_message(Message::Key(chord(KeyCode::Char('c'), KeyModifiers::ALT)));
+
+        // Assert
+        assert!(app.translator.message.is_none());
+    }
+
+    #[test]
+    fn should_toggle_the_cursor_when_half_a_second_passes() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+        let before = app.translator.cursor_on;
+
+        // Act
+        app.on_message(Message::Tick(start));
+        let after_a_tick = app.translator.cursor_on;
+        app.on_message(Message::Tick(start + Duration::from_millis(500)));
+        let after_half_a_second = app.translator.cursor_on;
+
+        // Assert
+        assert_ne!(before, after_a_tick);
+        assert_eq!(before, after_half_a_second);
+    }
+
+    #[test]
+    fn should_resolve_a_relative_watch_path_against_the_repository_root() {
+        // Arrange
+        let mut app = app();
+        app.focus = Pane::Watched;
+        app.on_message(Message::Key(key(KeyCode::Char('a'))));
+        for character in "subdir".chars() {
+            app.on_message(Message::Key(key(KeyCode::Char(character))));
+        }
+
+        // Act
+        let actions = app.on_message(Message::Key(key(KeyCode::Enter)));
+
+        // Assert
+        assert!(
+            matches!(actions.as_slice(), [Action::StartWatch(path)] if path == Path::new("/repo/subdir"))
+        );
+    }
+
+    #[test]
+    fn should_keep_the_last_git_status_when_a_refresh_fails() {
+        // Arrange
+        let mut app = app();
+        let status = GitStatus::new(Some("main".to_owned()), vec![" M a.txt".to_owned()]);
+        app.on_message(Message::GitStatus(Ok(status.clone())));
+
+        // Act
+        app.on_message(Message::GitStatus(Err(GitError::Timeout)));
+
+        // Assert
+        assert_eq!(app.git_status.ready(), Some(&status));
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn should_keep_the_last_git_log_when_a_refresh_fails() {
+        // Arrange
+        let mut app = app();
+        let log = GitLog::new(vec!["abc123 first".to_owned()]);
+        app.on_message(Message::GitLog(Ok(log.clone())));
+
+        // Act
+        app.on_message(Message::GitLog(Err(GitError::Unavailable {
+            message: "git is missing".to_owned(),
+        })));
+
+        // Assert
+        assert_eq!(app.git_log.ready(), Some(&log));
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn should_report_a_git_failure_when_the_pane_never_loaded() {
+        // Arrange
+        let mut app = app();
+
+        // Act
+        app.on_message(Message::GitLog(Err(GitError::NotARepository)));
+
+        // Assert
+        assert!(matches!(app.git_log, LoadState::Failed(_)));
+    }
+
+    #[test]
+    fn should_mark_the_startup_refreshes_as_in_flight() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+
+        // Act
+        app.mark_initial_refreshes();
+        let actions = app.on_message(Message::Tick(start + Duration::from_secs(5)));
+
+        // Assert
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadTree))
+        );
+        assert!(app.git_refreshing);
+        assert!(app.tree_refreshing);
+    }
+
+    #[test]
+    fn should_open_the_diff_from_the_watched_pane_when_d_is_pressed() {
+        // Arrange
+        let mut app = app();
+        app.focus = Pane::Watched;
+        app.watched = vec![PathBuf::from("/repo/a.txt")];
+        app.watched_state = LoadState::Ready(());
+
+        // Act
+        let actions = app.on_message(Message::Key(key(KeyCode::Char('d'))));
+
+        // Assert
+        assert_eq!(app.modal, Modal::Diff);
+        assert!(
+            matches!(actions.as_slice(), [Action::LoadDiff(path)] if path == Path::new("/repo/a.txt"))
+        );
+    }
+
+    #[test]
+    fn should_scroll_the_git_log_when_j_is_pressed() {
+        // Arrange
+        let mut app = app();
+        app.focus = Pane::GitLog;
+        app.git_log = LoadState::Ready(GitLog::new(vec![
+            "a".to_owned(),
+            "b".to_owned(),
+            "c".to_owned(),
+        ]));
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('j'))));
+
+        // Assert
+        assert_eq!(app.log_offset, 1);
+    }
+
+    #[test]
+    fn should_close_the_diff_when_q_is_pressed() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Diff;
+        app.diff = Some(DiffState::Empty {
+            path: PathBuf::from("/repo/a.txt"),
+        });
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('q'))));
+
+        // Assert
+        assert_eq!(app.modal, Modal::Home);
+        assert!(app.diff.is_none());
+    }
+
+    #[test]
+    fn should_scroll_the_diff_when_j_and_k_are_pressed() {
+        // Arrange
+        let mut app = app();
+        app.modal = Modal::Diff;
+        app.diff = Some(DiffState::Empty {
+            path: PathBuf::from("/repo/a.txt"),
+        });
+
+        // Act
+        app.on_message(Message::Key(key(KeyCode::Char('j'))));
+        app.on_message(Message::Key(key(KeyCode::Char('j'))));
+        app.on_message(Message::Key(key(KeyCode::Char('k'))));
+
+        // Assert
+        assert_eq!(app.diff_offset, 1);
+    }
+
+    #[test]
+    fn should_request_a_tree_walk_after_a_repository_event() {
+        // Arrange
+        let mut app = app();
+        let start = Instant::now();
+
+        // Act
+        app.on_message(Message::RepoWatch(WatchEvent::new(
+            WatchEventKind::Modified,
+            "/repo/src/main.rs",
+        )));
+        let actions = app.on_message(Message::Tick(start + Duration::from_millis(300)));
+
+        // Assert
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::LoadTree))
+        );
     }
 }

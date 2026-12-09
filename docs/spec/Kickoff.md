@@ -698,3 +698,137 @@ Residual: `git diff` still applies a repository-configured **clean filter** to t
 ### Known residual risk
 
 One-row values (file names, watched labels, branch names, git status/log entries) now pass through `single_line`, which strips C0/C1 **and** Unicode `Cf` characters, so a hostile file name can no longer reorder or hide glyphs. Multi-line content (diff bodies, translated text) still uses `external_text`, which preserves `Cf` to keep right-to-left text intact (D43); a crafted multi-line value can reorder glyphs inside its own block, but cannot emit a terminal control sequence. The terminal title and other control sequences are still neutralised (AC-18).
+
+---
+
+## Round 12 — Liveness, discoverability, and modal polish
+
+**Date:** 2026-12-07
+**Trigger:** post-approval user report, quoted verbatim (Portuguese):
+
+> Translator deve indicar os atalhos completos para a realização da operação. Aliás, control + c pra copiar é um erro poís crasha o programa, escolha outra letra no lugar do C. Indique também que deve pressionar enter para traduzir. Adicione um cursor piscando no 'write or paste here' para indicar que já pode escrever logo de cara.
+>
+> nos modais que abrem sobrepostos, mude a cor de seu background para um cinza mais azulado, para dar contraste.
+>
+> File tree e todos os outros blocos devem atualizar sempre que houver alterações, atualmente só funcionam reabrindo o programa, com exceção do watched files.
+>
+> Adicionar um bloco na terceira coluna, abaixo do Git Log, da altura do TOols e System monitor, só para mostrar atalhos de navegação do projeto. Atualmente o usuário só sabe as coisas por tentativa e erro. Pode ser também um bloco que muda as instruções de navegação pelo contexto do bloco selecionado. Por exemplo, file tree permite expandir e retrair pastas com as setas, deve ser explicitado, porém isso não faria sentido no watched files. Enfim, guia de atalhos situacionais.
+>
+> Suportar path relativo no watched files
+>
+> Quebrar linha do watched files quando o nome do arquivo for maior que o espaço que tem para ser renderizado em no máximo 3 linhas para exibir o nome do arquivo completo.
+>
+> Watched files não está indicando que um arquivo foi alterado.
+
+**Answer:** all 12 recommendations accepted; "Prossiga com a recomendação."
+
+### Findings before asking
+
+- `[C] Copy all` (`ui.rs`, `draw_result_panel`) is a plain-key hint, but `Ctrl+C` is a global quit (`app.rs`, `on_key`, exit 130). The copy chords are `Alt+C`/`Ctrl+Y`; the label invited the one key that exits.
+- `draw_translator` uses `Clear` and the terminal's default background; only the border and the title are styled. The language overlay, the folder prompt, and the diff overlay have the same gap.
+- `Runtime::run` sends `Action::LoadTree` once at startup. `TreeState::new` rebuilds from scratch and loses `collapsed`, `selected`, and `offset`; no refresh action exists.
+- `App::on_tick` refreshes git only when `git_dirty` is set by a watch event. `.git` is filtered by the watcher (`adapters/watch.rs`), so a commit made outside Robin never sets it; a watch root outside the session repository never sees repository changes at all.
+- `[2]` renders `catalog::label(path)` — the absolute path — with no change marker and no wrapping (`ui.rs`, `path_line`). `App::on_watch` reorders a modified file to the top but stores no state the renderer can use.
+- Round 3, Q5 already accepted "path relative to the watched root + `HH:MM` + change marker, most recently changed first". The implementation shipped none of it. Revision 3 restores the relative path and the marker and supersedes the `HH:MM` column (D79) because the 3-line wrap needs the width.
+- `App::on_prompt_key` joins a relative path with `std::env::current_dir()`, while the prompt label says "absolute path"; `Config::apply_watch_root` rejects relative values; `main.rs` already absolutises `--watch` against the cwd. Three different rules for the same concept.
+- A third block in the right column has no model: `HomeLayout` has six rectangles, `Pane` has five variants, and the right column is a two-part split.
+- The repository's documentation rules keep `docs/spec` in English; the conversation stays in Portuguese.
+
+### Questions and answers
+
+1. Q: Which key replaces `C` for copy?
+   A: **`Y`** — `[Y] Copy all`, `Alt+Y`/`Ctrl+Y`, plain `y` while the input is empty; `Alt+C` removed; `Ctrl+C` stays quit 130 and is labelled quit everywhere. → D72.
+2. Q: How complete are the translator hints?
+   A: **A permanent two-row footer inside the modal** with the full key set. No hidden help layer. → D73.
+3. Q: What kind of blinking cursor?
+   A: **Software block cursor at 500 ms** — placeholder when empty, end of text when not, hidden while the language list is open. → D74.
+4. Q: Which modals get the bluish-gray background?
+   A: **All overlapping surfaces**, one palette: `Rgb(35, 43, 54)` background, `Rgb(220, 227, 236)` foreground, `Rgb(76, 90, 110)` border; diff `+`/`-` tints adjusted. → D75.
+5. Q: How often should the panes refresh?
+   A: **Balanced** — tree on watch events under the repository root plus a 5 s poll; git status/log on events plus a 2 s poll; coalesced; last good data kept on failure. → D76.
+6. Q: Do refreshes continue while a modal is open?
+   A: **Yes.** The data behind the overlay is current when the overlay closes. → D77.
+7. Q: What survives a tree refresh?
+   A: **Collapsed directories, the selected path (or nearest), and the scroll offset.** → D78.
+8. Q: How is a changed watched file marked?
+   A: **`● M` yellow for modified, `● N` green for created, persistent until the row is selected or opened**; no `HH:MM`. → D79.
+9. Q: How is a long watched path shown?
+   A: **Relative to the watched root, wrapped to at most 3 lines**, cursor on the first line, continuations aligned, `…` on the third line if still too long; the full path is in the diff title. → D80.
+10. Q: Against what is a relative watched path resolved?
+    A: **The repository root** (the start directory outside a repo), with `~` expanded, for `--watch`, `watch_root`, and `[A]`; config accepts relative paths. → D81.
+11. Q: How does the shortcut pane fit its information?
+    A: **Two compact columns** under a context title, at the height of Tools and the system monitor; one column at narrow widths; no new key. → D82.
+12. Q: Which context does it follow?
+    A: **The active surface** — the focused home pane, or the diff/translator/language list while one owns the keyboard. → D83.
+
+### Decisions
+
+- **D72** — Copy is `[Y]`; `Alt+Y`/`Ctrl+Y` at any time, plain `y` only while the input is empty; `Alt+C` removed; `Ctrl+C` remains the global quit (130) and is labelled as quit. Rationale: `[C]` implied `Ctrl+C`, which exits; `Y` is the mnemonic for yank and matches the existing alias.
+- **D73** — The translator shows a permanent two-row footer with its complete key set. Rationale: discoverability cannot depend on a modifier or a hidden help screen; two rows fit at 80×24.
+- **D74** — A software block cursor blinks at 500 ms: placeholder when empty, end of text when not, hidden with the language list. Rationale: the terminal cursor is hidden globally; a software marker avoids changing terminal state on every modal.
+- **D75** — One opaque palette for every overlapping surface: `Rgb(35, 43, 54)` / `Rgb(220, 227, 236)` / `Rgb(76, 90, 110)`; diff tints adjusted. Rationale: a single surface separates overlays from the home screen and prevents per-modal drift.
+- **D76** — Balanced liveness: tree on events under the repository root plus a 5 s poll; git status/log on events plus a 2 s poll; coalesced; failure keeps the last good data. Rationale: no restart, without a 1 s walk of a 50k-file tree.
+- **D77** — Refreshes continue while an overlay is open. Rationale: closing a modal should reveal current data; coalescing bounds the cost.
+- **D78** — A tree refresh preserves collapsed directories, selection by path (or nearest), and offset. Rationale: a refresh that moves the user's place is worse than a stale pane.
+- **D79** — `● M` (yellow) / `● N` (green) until the row is selected or opened; the `HH:MM` column from Round 3 Q5 is dropped. Rationale: the marker is the requested information; the time column costs the width the wrap needs.
+- **D80** — `[2]` shows the path relative to the watched root, wrapped to at most 3 lines, cursor on line 1, continuations aligned, `…` on line 3 if needed; the full path stays in the diff title. Rationale: the absolute prefix wastes the width and the complete name remains reachable.
+- **D81** — Relative watched paths resolve against the repository root (start directory outside a repo), with `~` expansion, in `--watch`, `watch_root`, and `[A]`; config accepts relative. Rationale: one anchor, matching Round 3 Q5.
+- **D82** — A contextual shortcut pane in the third column below Git log, at the height of Tools and the system monitor, two columns at 120×40 and one at 80×24. Rationale: discoverability without a new key or surface.
+- **D83** — The shortcut pane follows the active surface: focused home pane normally, diff/translator/language list while one owns the keyboard. Rationale: a guide must describe what the keyboard will actually do.
+
+### Changes applied to `SPEC.md`
+
+- Header: **Status: draft — revision 3, awaiting approval**; last updated 2026-12-07.
+- §1/§3: liveness and in-app discoverability recorded as product goals.
+- §4: no full-screen help browser or tutorial.
+- §5: `[2]` gains markers, relative paths, and 3-line wrapping; tree/git become live; new **Shortcut guide** row; diff/translator/language list gain the opaque surface; translator gains `[Y]`, `[Enter]`, and the footer; configurable key bindings added to *Later*.
+- §6: **R27–R37**.
+- §7: **Liveness**, **Refresh safety**, **Modal surface**, **Cursor animation**, **Watched rendering**, **Path resolution**, **Discoverability**; scale now states refreshes run on the worker; rendering now states the third column keeps three blocks at 80×24.
+- §8: **AC-32–AC-44**.
+- §9: liveness, modal palette, and README-parity constraints.
+- §10: **D72–D83**.
+- §11: eight new risks (polling cost, background refresh moving the cursor, light themes, cursor CPU, guide drift, breaking copy key, wrap scroll math, CLI path base).
+- §12: **O10–O19** closed; no open questions.
+- §13: revision 3 row.
+
+### Deferred
+
+- A full-screen, searchable keyboard-help overlay — the contextual pane covers the need without a new surface.
+- Configurable key bindings — fixed for now; recorded in *Later*.
+- A theme-derived modal tint — the fixed palette is the contract until a light-theme complaint exists.
+- Persisting the watched-change markers across restarts — Robin still keeps no session state (D36).
+- Restoring the `HH:MM` column — superseded by D79; revisit only if the marker alone proves insufficient.
+
+### Open questions
+
+None. O10–O19 are closed; revision 3 awaits only the approval of this document.
+
+### Process notes
+
+- Files written this round: `docs/spec/SPEC.md`, `docs/spec/Kickoff.md`. No code, test, configuration, or other documentation was modified.
+- Round 3 Q5 is now partly superseded: the relative path and the change marker are restored; the `HH:MM` column is dropped with a recorded reason (D79).
+- The copy-key change is a breaking key-map change; the implementation must update the README key map in the same commit (AC-44) and mention `Ctrl+C` as quit in the release notes.
+- The repository's documentation rules keep `docs/spec` in English; the user conversation remains in Portuguese.
+
+---
+
+## Round 12 — Approval
+
+**Date:** 2026-12-07
+**User:** "Aprovo"
+
+Revision 3 is approved as written. `docs/spec/SPEC.md` is now:
+
+```text
+**Status:** approved
+**Approved:** 2026-12-07 (revision 3; revision 2 on 2026-12-02; revision 1 on 2026-12-01)
+```
+
+No requirement, decision, or acceptance criterion changed between the draft and the approval. O10–O19 remain closed; there are no open questions.
+
+**Handoff conditions for implementation:**
+
+- `docs/spec/SPEC.md` is the source of truth for scope and acceptance; this log explains the reasoning.
+- The README key map must change in the same commit as the key change: `[Y] Copy all`, `[Enter] Translate`, `Ctrl+C` quit (AC-44).
+- Tests and any contract change need explicit approval before being modified; existing tests must keep passing.
+- No file outside `docs/spec/` was modified during the kickoff.

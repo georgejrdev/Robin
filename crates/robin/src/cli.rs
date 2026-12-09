@@ -22,7 +22,7 @@ Arguments:
 
 Options:
   --config <FILE>      Read configuration from FILE
-  --watch <DIR>        Watch DIR instead of the repository root
+  --watch <DIR>        Watch DIR (absolute, or relative to the repository root)
   --engine <NAME>      Override the translation engine
   --diagnostics        Print environment facts and exit
   -h, --help           Print this help and exit
@@ -39,7 +39,8 @@ pub struct Cli {
     pub path: Option<PathBuf>,
     /// The configuration file to read.
     pub config: Option<PathBuf>,
-    /// The folder to watch, overriding the file and the repository root.
+    /// The folder to watch, absolute or relative to the repository root,
+    /// overriding the file and the environment.
     pub watch: Option<PathBuf>,
     /// The translation engine, overriding the file and the environment.
     pub engine: Option<Engine>,
@@ -173,7 +174,7 @@ pub struct EnvConfig {
     pub source: Option<String>,
     /// The target language override.
     pub target: Option<String>,
-    /// The watched-root override, which must be absolute.
+    /// The watched-root override, absolute or relative to the repository root.
     pub watch_root: Option<String>,
     /// The translation timeout override, in whole seconds.
     pub timeout_seconds: Option<String>,
@@ -194,8 +195,9 @@ impl EnvConfig {
 
 /// Applies the environment and the command line over the file configuration.
 ///
-/// `cli_watch` is the already-normalised absolute watch root, because resolving
-/// a relative path needs the process working directory.
+/// `cli_watch` is the already-resolved watch root: the composition root makes a
+/// relative `--watch` absolute against the repository root before calling this
+/// function (D81).
 pub fn resolve(
     loaded: LoadedConfig,
     environment: &EnvConfig,

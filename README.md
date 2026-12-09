@@ -4,11 +4,13 @@ Robin is a keyboard-first terminal workbench for a Linux repository: a file tree
 
 ## Features
 
-- Six home panes: `[1]` repository tree, `[2]` watched files, `[3]` tools, an unkeyed system monitor, `[4]` git status, `[5]` git log.
-- `[2]` lists every file under a watched root and updates as files are created, changed, or removed; `a` re-points the root at runtime.
-- `[4]` and `[5]` display `git status --short --branch` and `git log --oneline -n 50`; they never modify the repository.
+- Seven home blocks: `[1]` repository tree, `[2]` watched files, `[3]` tools, an unkeyed system monitor, `[4]` git status, `[5]` git log, and a contextual shortcut guide below `[5]`.
+- `[2]` lists every file under a watched root and updates as files are created, changed, or removed; `a` re-points the root at runtime. A changed file carries `● M` (modified, yellow) or `● N` (created, green) until its row is selected or opened, and its path is shown relative to the root, wrapped to at most three lines.
+- `[1]`, `[4]`, and `[5]` stay live: file events refresh them within a second, and a short poll (5 s for the tree, 2 s for git) covers anything the watcher misses. The tree keeps its collapsed folders and selection across refreshes.
+- The shortcut guide follows the active surface — the focused pane, or the overlay that owns the keyboard — and lists that surface's keys in two columns at 120×40 and one at 80×24.
 - A diff overlay (`d` or `Enter`) renders the working-tree diff for the selected file, resolved against the repository that contains it — so `--watch` on another repository still shows that repository's diff.
-- A translator modal with independent source (`S`) and target (`T`) selectors over 159 languages, paste, translate, and copy.
+- A translator modal with independent source (`S`) and target (`T`) selectors over 159 languages, paste, translate, and copy. Its bottom rows always list the bound keys, and the input shows a blinking cursor.
+- Every overlay (translator, language list, folder prompt, diff) shares one opaque bluish-gray surface, so the screen behind it never shows through.
 - Git is optional: without a repository the git panes degrade with a message instead of failing.
 
 ## Requirements
@@ -55,13 +57,15 @@ robin [PATH] [OPTIONS]
 | --- | --- |
 | `PATH` | Start directory (default: current directory) |
 | `--config <FILE>` | Read configuration from `FILE` |
-| `--watch <DIR>` | Watch `DIR` instead of the repository root |
+| `--watch <DIR>` | Watch `DIR` instead of the repository root; absolute, `~/...`, or relative to the repository root |
 | `--engine <NAME>` | Override the translation engine |
 | `--diagnostics` | Print environment facts and exit |
 | `-h`, `--help` | Print help and exit |
 | `-V`, `--version` | Print the version and exit |
 
 `PATH` must exist and be a directory; otherwise Robin exits with status 1.
+
+`--watch` and `watch_root` accept an absolute path, a `~/` path, or a path relative to the repository root; `~` alone means the home directory. The resolved absolute path is what `--diagnostics` prints.
 
 ## Keys
 
@@ -78,6 +82,8 @@ robin [PATH] [OPTIONS]
 | `Left` / `Right` | Collapse / expand a tree directory |
 | `Home` / `End`, `PageUp` / `PageDown` | Jump and page |
 | `Ctrl-C` | Quit (exit 130) |
+
+The guide below `[5]` lists the keys bound to the surface that currently owns the keyboard.
 | `Ctrl-Z` | Suspend; `SIGCONT` resumes |
 
 ### Translator
@@ -87,13 +93,13 @@ robin [PATH] [OPTIONS]
 | `Enter` | Translate |
 | `Esc` | Close the modal |
 | `Alt+V` / `Ctrl+V` (or `v` while the input is empty) | Paste and translate |
-| `Alt+C` / `Ctrl+Y` (or `c` while the input is empty) | Copy the result |
+| `Alt+Y` / `Ctrl+Y` (or `y` while the input is empty) | Copy the result |
 | `Alt+S` (or `s` while empty) | Source language list |
 | `Alt+T` (or `t` while empty) | Target language list |
 | `Ctrl+U` | Clear the input |
 | `Ctrl-C` | Quit (exit 130) |
 
-Plain `v`, `c`, `s`, and `t` act only while the input is empty; once there is text they type normally. Use the Alt/Ctrl chords at any time. `Ctrl-C` always quits, so use `Alt+C` or `Ctrl+Y` to copy.
+Plain `v`, `y`, `s`, and `t` act only while the input is empty; once there is text they type normally. Use the Alt/Ctrl chords at any time. `Ctrl-C` always quits, so use `Alt+Y` or `Ctrl+Y` to copy. There is no `Alt+C`: the old copy chord is gone. The modal's last two rows repeat these keys, and the cursor blinks at the end of the input.
 
 ### Language list
 
@@ -125,7 +131,7 @@ timeout_seconds = 10
 | `engine` | `"google"` | Passed to `trans -engine` |
 | `source_language` | `"en"` | Code from the embedded table |
 | `target_language` | `"pt-BR"` | Code from the embedded table |
-| `watch_root` | repository root | Must be absolute |
+| `watch_root` | repository root | Absolute, `~/...`, or relative to the repository root |
 | `timeout_seconds` | `10` | Whole seconds, 1–600 |
 
 Precedence is CLI > environment > file > default. Unknown keys, unknown language codes, and invalid values warn and fall back; they never stop launch.
@@ -137,7 +143,7 @@ Precedence is CLI > environment > file > default. Unknown keys, unknown language
 | `ROBIN_ENGINE` | Translation engine |
 | `ROBIN_SOURCE_LANGUAGE` | Source language code |
 | `ROBIN_TARGET_LANGUAGE` | Target language code |
-| `ROBIN_WATCH_ROOT` | Watched root (absolute) |
+| `ROBIN_WATCH_ROOT` | Watched root (absolute, `~/...`, or relative to the repository root) |
 | `ROBIN_TIMEOUT_SECONDS` | Translation timeout, 1–600 |
 | `ROBIN_LOG` | Log level: `error`, `warn`, `info`, `debug`, `trace` |
 

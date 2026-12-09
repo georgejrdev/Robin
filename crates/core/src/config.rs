@@ -284,20 +284,21 @@ impl Config {
         self.apply_language(LanguageSlot::Target, raw)
     }
 
-    /// Applies an absolute watched root.
+    /// Applies a watched root, absolute or relative to the repository root.
     ///
-    /// Returns a warning and leaves the previous root when the path is not
-    /// absolute (D38).
+    /// The value is stored as written; the composition root resolves a relative
+    /// path against the repository root and expands a leading `~` (D81). Only an
+    /// empty or whitespace-only value is rejected (D38).
     pub fn apply_watch_root(&mut self, raw: &str) -> Option<ConfigWarning> {
-        let path = Path::new(raw);
-        if !path.is_absolute() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             return Some(ConfigWarning::InvalidValue {
                 key: "watch_root",
-                reason: "the path must be absolute".to_owned(),
+                reason: "the path cannot be empty".to_owned(),
             });
         }
 
-        self.watch_root = Some(path.to_path_buf());
+        self.watch_root = Some(PathBuf::from(trimmed));
         None
     }
 
@@ -371,6 +372,44 @@ fn resolve_code(raw: &str) -> Option<LanguageCode> {
     });
 
     matches_variant.then_some(code)
+}
+
+/// Expands a leading `~` in `raw` using `home`.
+///
+/// Only the exact forms `~` and `~/…` are recognised; any other tilde form is
+/// left untouched. When no home directory is known the path is returned as
+/// written (D81).
+pub fn expand_home(raw: &str, home: Option<&Path>) -> PathBuf {
+    let trimmed = raw.trim();
+    let Some(home) = home else {
+        return PathBuf::from(trimmed);
+    };
+
+    if trimmed == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return home.join(rest);
+    }
+
+    PathBuf::from(trimmed)
+}
+
+/// Resolves a watched path against `base`, expanding a leading `~`.
+///
+/// An absolute path is kept; a relative path is joined to `base`. The result is
+/// not canonicalised, so a path that does not exist yet still resolves (D81).
+pub fn resolve_watch_path(raw: &str, base: &Path, home: Option<&Path>) -> PathBuf {
+    if raw.trim().is_empty() {
+        return base.to_path_buf();
+    }
+
+    let expanded = expand_home(raw, home);
+    if expanded.is_absolute() {
+        return expanded;
+    }
+
+    base.join(expanded)
 }
 
 /// The result of reading a configuration file.
@@ -512,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_the_root_when_the_path_is_relative() {
+    fn should_store_the_root_when_the_path_is_relative() {
         // Arrange
         let mut config = Config::new();
 
@@ -520,8 +559,81 @@ mod tests {
         let warning = config.apply_watch_root("project");
 
         // Assert
-        assert!(warning.is_some());
+        assert!(warning.is_none());
+        assert_eq!(config.watch_root(), Some(Path::new("project")));
+    }
+
+    #[test]
+    fn should_reject_the_root_when_the_path_is_empty() {
+        // Arrange
+        let mut config = Config::new();
+
+        // Act
+        let warning = config.apply_watch_root("   ");
+
+        // Assert
+        assert!(matches!(
+            warning,
+            Some(ConfigWarning::InvalidValue {
+                key: "watch_root",
+                ..
+            })
+        ));
         assert!(config.watch_root().is_none());
+    }
+
+    #[test]
+    fn should_join_a_relative_watch_path_to_the_base() {
+        // Act
+        let path = resolve_watch_path("subdir", Path::new("/repo"), None);
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/repo/subdir"));
+    }
+
+    #[test]
+    fn should_keep_a_parent_component_when_joining_a_relative_watch_path() {
+        // Act
+        let path = resolve_watch_path("../sibling", Path::new("/repo"), None);
+
+        // Assert: the join is lexical; the operating system resolves `..`.
+        assert_eq!(path, PathBuf::from("/repo/../sibling"));
+    }
+
+    #[test]
+    fn should_keep_an_absolute_watch_path() {
+        // Act
+        let path = resolve_watch_path("/var/log", Path::new("/repo"), None);
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/var/log"));
+    }
+
+    #[test]
+    fn should_expand_a_leading_tilde_to_the_home_directory() {
+        // Act
+        let path = resolve_watch_path("~/logs", Path::new("/repo"), Some(Path::new("/home/user")));
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/home/user/logs"));
+    }
+
+    #[test]
+    fn should_expand_a_bare_tilde_to_the_home_directory() {
+        // Act
+        let path = resolve_watch_path("~", Path::new("/repo"), Some(Path::new("/home/user")));
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/home/user"));
+    }
+
+    #[test]
+    fn should_leave_the_tilde_relative_when_no_home_is_known() {
+        // Act
+        let path = resolve_watch_path("~/logs", Path::new("/repo"), None);
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/repo/~/logs"));
     }
 
     #[test]

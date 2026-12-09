@@ -6,6 +6,8 @@
 //! [`robin_core::sanitize::external_text`] in the domain layer, but the diff
 //! body is sanitised again here because `git diff` is decoded as raw bytes.
 
+use std::path::Path;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -18,17 +20,28 @@ use robin_core::language::{self, LanguageCode};
 use robin_core::monitor::Gpu;
 use robin_core::sanitize::{external_text, single_line};
 
-use crate::app::{App, DiffState, LoadState, Modal, Output, Pane, Prompt};
+use crate::app::{App, ChangeMark, DiffState, LoadState, Modal, Output, Pane, Prompt};
 use crate::language_list::LanguageListState;
+use crate::shortcuts::{Shortcut, Surface};
 use crate::tree::Row;
 
 /// Background for a line the change adds (AC-5). Faint green.
-const ADDED_BG: Color = Color::Rgb(20, 48, 20);
+const ADDED_BG: Color = Color::Rgb(30, 58, 38);
 
 /// Background for a line the change removes (AC-5). Faint red.
-const REMOVED_BG: Color = Color::Rgb(48, 20, 20);
+const REMOVED_BG: Color = Color::Rgb(66, 34, 40);
 
-/// The six home panes, with the gaps between them already applied.
+/// The opaque surface every overlapping view shares (D75, AC-35).
+const SURFACE_BG: Color = Color::Rgb(35, 43, 54);
+
+/// The foreground the surface uses (D75, AC-35).
+const SURFACE_FG: Color = Color::Rgb(220, 227, 236);
+
+/// The border the surface uses (D75, AC-35).
+const SURFACE_BORDER: Color = Color::Rgb(76, 90, 110);
+
+/// The six home panes plus the shortcut guide, with the gaps between them
+/// already applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HomeLayout {
     /// `[1]` repository tree.
@@ -43,13 +56,16 @@ pub struct HomeLayout {
     pub git_status: Rect,
     /// `[5]` git log.
     pub git_log: Rect,
+    /// The contextual shortcut guide (R37).
+    pub shortcuts: Rect,
 }
 
 /// Lays the home screen out inside `area`.
 ///
 /// The proportions follow the Figma home frame (SPEC D70): a narrow left
 /// column, a wide middle column, a medium right column, and a short bottom row
-/// for tools and the system monitor.
+/// for tools and the system monitor. The shortcut guide takes the Tools
+/// height at the bottom of the right column (D82).
 pub fn home(area: Rect) -> HomeLayout {
     let inner = inset(area, 1);
     let columns = Layout::horizontal([
@@ -63,8 +79,12 @@ pub fn home(area: Rect) -> HomeLayout {
         .split(columns[0]);
     let middle = Layout::vertical([Constraint::Percentage(74), Constraint::Percentage(26)])
         .split(columns[1]);
-    let right = Layout::vertical([Constraint::Percentage(41), Constraint::Percentage(59)])
-        .split(columns[2]);
+    let right = Layout::vertical([
+        Constraint::Percentage(41),
+        Constraint::Fill(1),
+        Constraint::Length(left[1].height),
+    ])
+    .split(columns[2]);
 
     HomeLayout {
         tree: left[0],
@@ -73,6 +93,7 @@ pub fn home(area: Rect) -> HomeLayout {
         monitor: middle[1],
         git_status: right[0],
         git_log: right[1],
+        shortcuts: right[2],
     }
 }
 
@@ -101,6 +122,9 @@ pub fn translator_panels(modal: Rect) -> (Rect, Rect) {
 
     (columns[0], columns[1])
 }
+
+/// How many body rows the translator's shortcut footer takes.
+const FOOTER_ROWS: u16 = 2;
 
 /// Returns the body of a panel, below its border and its two header rows.
 pub fn panel_body(panel: Rect) -> Rect {
@@ -158,6 +182,7 @@ fn draw_home(frame: &mut Frame, area: Rect, app: &mut App) {
     draw_monitor(frame, layout.monitor, app);
     draw_git_status(frame, layout.git_status, app);
     draw_git_log(frame, layout.git_log, app);
+    draw_shortcut_guide(frame, layout.shortcuts, app);
 
     if let Some(status) = &app.status {
         draw_status(frame, area, status);
@@ -232,25 +257,142 @@ fn draw_watched(frame: &mut Frame, area: Rect, app: &mut App) {
             message_lines("this folder is empty; choose another folder")
         }
         LoadState::Ready(()) => {
-            let offset = visible_offset(
-                app.watched_selected,
-                app.watched_offset,
-                app.watched.len(),
-                height,
-            );
+            let heights: Vec<usize> = app
+                .watched
+                .iter()
+                .map(|path| watched_height(path, &app.watch_root, list.width, app))
+                .collect();
+            let offset = line_offset(app.watched_selected, app.watched_offset, &heights, height);
             app.watched_offset = offset;
 
-            app.watched
-                .iter()
-                .enumerate()
-                .skip(offset)
-                .take(height)
-                .map(|(index, path)| path_line(path, index == app.watched_selected))
-                .collect()
+            let mut lines = Vec::new();
+            for (index, path) in app.watched.iter().enumerate() {
+                lines.extend(watched_lines(
+                    path,
+                    &app.watch_root,
+                    list.width,
+                    app.watched_changes.get(path).copied(),
+                    index == app.watched_selected,
+                ));
+            }
+
+            lines.into_iter().skip(offset).take(height).collect()
         }
     };
 
     frame.render_widget(Paragraph::new(lines), list);
+}
+
+/// The marker, if any, drawn before a watched path (D79).
+fn watched_marker(mark: Option<ChangeMark>) -> (&'static str, Style) {
+    match mark {
+        Some(ChangeMark::Modified) => ("● M ", Style::new().fg(Color::Yellow)),
+        Some(ChangeMark::Created) => ("● N ", Style::new().fg(Color::Green)),
+        None => ("", Style::new()),
+    }
+}
+
+/// The relative path and the marker prefix of one watched row.
+fn watched_parts(path: &Path, root: &Path, mark: Option<ChangeMark>) -> (String, String) {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let (marker, _) = watched_marker(mark);
+    (marker.to_owned(), single_line(&relative.to_string_lossy()))
+}
+
+/// Wraps `text` into at most `max_lines` lines of `avail` characters, ending
+/// the last one with an ellipsis when it does not fit (D80).
+fn wrap_watched(text: &str, avail: usize, max_lines: usize) -> Vec<String> {
+    let width = avail.max(1);
+    let characters: Vec<char> = text.chars().collect();
+    let mut lines = Vec::new();
+    let mut start = 0;
+
+    while start < characters.len() && lines.len() < max_lines {
+        let end = (start + width).min(characters.len());
+        let mut chunk: String = characters[start..end].iter().collect();
+
+        if end < characters.len() && lines.len() + 1 == max_lines {
+            chunk.pop();
+            chunk.push('…');
+            lines.push(chunk);
+            break;
+        }
+
+        lines.push(chunk);
+        start = end;
+    }
+
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+
+    lines
+}
+
+fn watched_height(path: &Path, root: &Path, width: u16, app: &App) -> usize {
+    let mark = app.watched_changes.get(path).copied();
+    let (marker, _) = watched_parts(path, root, mark);
+    let cursor = 2;
+    let avail = usize::from(width).saturating_sub(cursor + marker.chars().count());
+    wrap_watched(&watched_parts(path, root, mark).1, avail, 3).len()
+}
+
+/// Builds the one to three rendered lines of a watched row (R35, AC-40).
+fn watched_lines(
+    path: &Path,
+    root: &Path,
+    width: u16,
+    mark: Option<ChangeMark>,
+    selected: bool,
+) -> Vec<Line<'static>> {
+    let (marker, marker_style) = watched_marker(mark);
+    let (_, text) = watched_parts(path, root, mark);
+    let cursor = if selected { "› " } else { "  " };
+    let style = if selected {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new()
+    };
+    let indent = " ".repeat(2 + marker.chars().count());
+    let avail = usize::from(width).saturating_sub(2 + marker.chars().count());
+    let chunks = wrap_watched(&text, avail, 3);
+
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            if index == 0 {
+                return Line::from(vec![
+                    Span::styled(cursor, style),
+                    Span::styled(marker, marker_style.patch(style)),
+                    Span::styled(chunk, style),
+                ]);
+            }
+
+            Line::from(Span::styled(format!("{indent}{chunk}"), style))
+        })
+        .collect()
+}
+
+/// Returns the first rendered line to show so the selected row stays visible.
+fn line_offset(selected: usize, current: usize, heights: &[usize], height: usize) -> usize {
+    if height == 0 || heights.is_empty() {
+        return 0;
+    }
+
+    let start: usize = heights.iter().take(selected).sum();
+    let selected_height = heights.get(selected).copied().unwrap_or(1);
+    let total: usize = heights.iter().sum();
+    let max = total.saturating_sub(height);
+    let mut offset = current.min(max);
+
+    if start < offset {
+        offset = start;
+    } else if start + selected_height > offset + height {
+        offset = (start + selected_height).saturating_sub(height);
+    }
+
+    offset.min(max)
 }
 
 fn draw_tools(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -390,6 +532,76 @@ fn draw_git_log(frame: &mut Frame, area: Rect, app: &mut App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The surface whose keys the guide describes for the current frame (D83).
+fn guide_surface(app: &App) -> Surface {
+    match app.modal {
+        Modal::Diff => Surface::Diff,
+        Modal::Translator if app.translator.list.is_some() => Surface::LanguageList,
+        Modal::Translator => Surface::Translator,
+        Modal::Home if app.prompt.is_some() => Surface::Prompt,
+        Modal::Home => match app.focus {
+            Pane::Tree => Surface::Tree,
+            Pane::Watched => Surface::Watched,
+            Pane::Tools => Surface::Tools,
+            Pane::GitStatus => Surface::GitStatus,
+            Pane::GitLog => Surface::GitLog,
+        },
+    }
+}
+
+fn draw_shortcut_guide(frame: &mut Frame, area: Rect, app: &App) {
+    if area.width < 14 || area.height < 3 {
+        return;
+    }
+
+    let (context, shortcuts) = guide_surface(app).guide();
+    let block = panel_block(format!(" Shortcuts — {context} "), false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let lines = shortcut_lines(shortcuts, inner.width, usize::from(inner.height));
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Lays the entries out in two compact columns when the width allows, one
+/// otherwise (D82, AC-42).
+fn shortcut_lines(shortcuts: &[Shortcut], width: u16, height: usize) -> Vec<Line<'static>> {
+    let entries: Vec<String> = shortcuts
+        .iter()
+        .map(|item| format!("{} {}", item.key, item.action))
+        .collect();
+
+    if width < 34 || entries.len() < 4 {
+        return entries
+            .into_iter()
+            .take(height)
+            .map(|entry| Line::from(fit(&entry, usize::from(width))))
+            .collect();
+    }
+
+    let column = usize::from(width) / 2;
+    let half = entries.len().div_ceil(2);
+    (0..half.min(height))
+        .map(|index| {
+            let left = fit(&entries[index], column.saturating_sub(1));
+            let right = entries
+                .get(index + half)
+                .map_or_else(String::new, |entry| fit(entry, column.saturating_sub(1)));
+            Line::from(format!("{left:<column$}{right}"))
+        })
+        .collect()
+}
+
+/// Truncates `text` to `width` characters without splitting a grapheme group
+/// in the middle of a multi-byte character.
+fn fit(text: &str, width: usize) -> String {
+    text.chars().take(width).collect()
+}
+
 fn draw_translator(frame: &mut Frame, area: Rect, app: &mut App) {
     let modal = modal_area(area);
     if modal.width < 20 || modal.height < 6 {
@@ -397,8 +609,7 @@ fn draw_translator(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     frame.render_widget(Clear, modal);
-    let outer = Block::bordered()
-        .title_top(Line::from(" [ESC] - Close "))
+    let outer = surface_block(Some(" [ESC] - Close ".to_owned()))
         .title_bottom(Line::from(format!(" engine: {} ", app.engine)));
     frame.render_widget(outer, modal);
 
@@ -406,20 +617,58 @@ fn draw_translator(frame: &mut Frame, area: Rect, app: &mut App) {
 
     draw_source_panel(frame, left, app);
     draw_result_panel(frame, right, app);
+    draw_footer(frame, modal, left);
 
     if app.translator.list.is_some() {
         draw_language_overlay(frame, modal, left, app);
     }
 }
 
+/// Draws the translator's permanent key footer (D73, AC-32).
+///
+/// The two rows sit at the bottom of the panel bodies. A language list drawn
+/// afterwards covers them, because the list owns the modal while it is open.
+fn draw_footer(frame: &mut Frame, modal: Rect, panel: Rect) {
+    let body = panel_body(panel);
+    if body.height < FOOTER_ROWS || modal.width < 4 {
+        return;
+    }
+
+    let area = Rect::new(
+        modal.x.saturating_add(1),
+        body.bottom().saturating_sub(FOOTER_ROWS),
+        modal.width.saturating_sub(2),
+        FOOTER_ROWS,
+    );
+    let lines = [
+        "Enter translate   ESC close   V paste   Y copy",
+        "S source   T target   Ctrl+U clear   Ctrl+C quit",
+    ]
+    .map(|line| Line::from(Span::styled(line, dim_surface_style())));
+
+    frame.render_widget(Paragraph::new(lines.to_vec()), area);
+}
+
+/// Returns the body without the rows the footer occupies.
+fn body_without_footer(panel: Rect) -> Rect {
+    let body = panel_body(panel);
+    Rect::new(
+        body.x,
+        body.y,
+        body.width,
+        body.height.saturating_sub(FOOTER_ROWS),
+    )
+}
+
 fn draw_source_panel(frame: &mut Frame, panel: Rect, app: &App) {
-    let block = Block::bordered();
+    let block = surface_block(None);
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 
     if inner.height >= 1 {
         frame.render_widget(
-            Paragraph::new(two_column("[1] - Original", "[V] Paste here", inner.width)),
+            Paragraph::new(two_column("[1] - Original", "[V] Paste here", inner.width))
+                .style(surface_style()),
             row(inner, 0),
         );
     }
@@ -428,37 +677,66 @@ fn draw_source_panel(frame: &mut Frame, panel: Rect, app: &App) {
             Paragraph::new(Line::from(format!(
                 "[S] Source: {}",
                 language_header(&app.source)
-            ))),
+            )))
+            .style(surface_style()),
             row(inner, 1),
         );
     }
 
-    let body = panel_body(panel);
+    let body = body_without_footer(panel);
     if body.height == 0 {
         return;
     }
 
-    let lines = if app.translator.input.is_empty() {
-        message_lines("Write or paste here")
-    } else {
-        app.translator
-            .input
-            .lines()
-            .map(|line| Line::from(external_text(line)))
-            .collect()
-    };
+    let lines = input_lines(app);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(surface_style())
+            .wrap(Wrap { trim: false }),
+        body,
+    );
+}
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+/// Builds the input body, with the software cursor when it is visible (D74).
+fn input_lines(app: &App) -> Vec<Line<'static>> {
+    let showing_cursor = app.translator.list.is_none() && app.translator.cursor_on;
+    let reverse = Style::new().add_modifier(Modifier::REVERSED);
+
+    if app.translator.input.is_empty() {
+        let placeholder = "Write or paste here".to_owned();
+        if !showing_cursor {
+            return message_lines(&placeholder);
+        }
+        return vec![Line::from(vec![
+            Span::styled(" ", reverse),
+            Span::styled(placeholder, dim_style()),
+        ])];
+    }
+
+    let mut lines: Vec<Line<'static>> = app
+        .translator
+        .input
+        .lines()
+        .map(|line| Line::from(external_text(line)))
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(String::new()));
+    }
+    if showing_cursor && let Some(last) = lines.last_mut() {
+        last.spans.push(Span::styled(" ", reverse));
+    }
+    lines
 }
 
 fn draw_result_panel(frame: &mut Frame, panel: Rect, app: &App) {
-    let block = Block::bordered();
+    let block = surface_block(None);
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
 
     if inner.height >= 1 {
         frame.render_widget(
-            Paragraph::new(two_column("[2] - Result", "[C] Copy all", inner.width)),
+            Paragraph::new(two_column("[2] - Result", "[Y] Copy all", inner.width))
+                .style(surface_style()),
             row(inner, 0),
         );
     }
@@ -467,12 +745,13 @@ fn draw_result_panel(frame: &mut Frame, panel: Rect, app: &App) {
             Paragraph::new(Line::from(format!(
                 "[T] Target: {}",
                 language_header(&app.target)
-            ))),
+            )))
+            .style(surface_style()),
             row(inner, 1),
         );
     }
 
-    let body = panel_body(panel);
+    let body = body_without_footer(panel);
     if body.height == 0 {
         return;
     }
@@ -498,7 +777,12 @@ fn draw_result_panel(frame: &mut Frame, panel: Rect, app: &App) {
         )));
     }
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(surface_style())
+            .wrap(Wrap { trim: false }),
+        body,
+    );
 }
 
 fn draw_language_overlay(frame: &mut Frame, modal: Rect, panel: Rect, app: &mut App) {
@@ -515,7 +799,7 @@ fn draw_language_overlay(frame: &mut Frame, modal: Rect, panel: Rect, app: &mut 
         Some(LanguageSlot::Source) => " Source language ",
         _ => " Target language ",
     };
-    let block = Block::bordered().title_top(Line::from(title));
+    let block = surface_block(Some(title.to_owned()));
     let inner = block.inner(overlay);
     frame.render_widget(block, overlay);
 
@@ -527,8 +811,9 @@ fn draw_language_overlay(frame: &mut Frame, modal: Rect, panel: Rect, app: &mut 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!("> {}", list.filter()),
-            Style::new().add_modifier(Modifier::BOLD),
-        ))),
+            Style::new().fg(SURFACE_FG).add_modifier(Modifier::BOLD),
+        )))
+        .style(surface_style()),
         filter,
     );
 
@@ -569,7 +854,7 @@ fn draw_language_overlay(frame: &mut Frame, modal: Rect, panel: Rect, app: &mut 
         })
         .collect();
 
-    frame.render_widget(Paragraph::new(lines), list_area);
+    frame.render_widget(Paragraph::new(lines).style(surface_style()), list_area);
 
     if let Some(bar) = scrollbar {
         let buffer = frame.buffer_mut();
@@ -580,7 +865,7 @@ fn draw_language_overlay(frame: &mut Frame, modal: Rect, panel: Rect, app: &mut 
             } else {
                 "│"
             };
-            buffer.set_stringn(x, list_area.y + row as u16, symbol, 1, Style::new());
+            buffer.set_stringn(x, list_area.y + row as u16, symbol, 1, dim_surface_style());
         }
     }
 }
@@ -595,7 +880,7 @@ fn draw_diff(frame: &mut Frame, area: Rect, app: &mut App) {
     };
 
     let title = format!(" Diff — {} ", label(state.path()));
-    let block = Block::bordered().title_top(Line::from(title));
+    let block = surface_block(Some(title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -624,7 +909,7 @@ fn draw_diff(frame: &mut Frame, area: Rect, app: &mut App) {
         .take(height)
         .collect();
 
-    frame.render_widget(Paragraph::new(visible), inner);
+    frame.render_widget(Paragraph::new(visible).style(surface_style()), inner);
 }
 
 fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt) {
@@ -642,11 +927,12 @@ fn draw_prompt(frame: &mut Frame, area: Rect, prompt: &Prompt) {
     );
     frame.render_widget(Clear, rect);
 
-    let block = Block::bordered().title_top(Line::from(format!(" {} ", prompt.label)));
+    let block = surface_block(Some(format!(" {} ", prompt.label)));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     frame.render_widget(
-        Paragraph::new(Line::from(format!("{}█", external_text(&prompt.buffer)))),
+        Paragraph::new(Line::from(format!("{}█", single_line(&prompt.buffer))))
+            .style(surface_style()),
         inner,
     );
 }
@@ -695,23 +981,12 @@ fn tree_line(row: &Row, collapsed: bool, selected: bool) -> Line<'static> {
     ))
 }
 
-fn path_line(path: &std::path::Path, selected: bool) -> Line<'static> {
-    let cursor = if selected { "› " } else { "  " };
-    let style = if selected {
-        Style::new().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::new()
-    };
-
-    Line::from(Span::styled(format!("{cursor}{}", label(path)), style))
-}
-
 fn diff_lines(diff: &Diff) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
     for hunk in &diff.hunks {
         lines.push(Line::from(Span::styled(
-            external_text(&hunk.header),
+            single_line(&hunk.header),
             Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
         )));
 
@@ -762,6 +1037,28 @@ fn panel_block(title: String, focused: bool) -> Block<'static> {
         .border_style(style)
 }
 
+/// The base style of every overlapping surface (D75).
+fn surface_style() -> Style {
+    Style::new().bg(SURFACE_BG).fg(SURFACE_FG)
+}
+
+/// The dim variant used for hints inside a surface.
+fn dim_surface_style() -> Style {
+    Style::new().fg(SURFACE_FG).add_modifier(Modifier::DIM)
+}
+
+/// An opaque bordered block; `title`, when present, goes on the top border.
+fn surface_block(title: Option<String>) -> Block<'static> {
+    let block = Block::bordered()
+        .style(surface_style())
+        .border_style(Style::new().fg(SURFACE_BORDER));
+
+    match title {
+        Some(title) => block.title_top(Line::from(title)),
+        None => block,
+    }
+}
+
 fn pane_title(focused: bool, text: &str) -> String {
     if focused {
         format!("› {text} ")
@@ -804,23 +1101,6 @@ fn inset(area: Rect, margin: u16) -> Rect {
         area.width.saturating_sub(doubled),
         area.height.saturating_sub(doubled),
     )
-}
-
-fn visible_offset(selected: usize, current: usize, len: usize, height: usize) -> usize {
-    if height == 0 || len == 0 {
-        return 0;
-    }
-
-    let max = len.saturating_sub(height);
-    let mut offset = current.min(max);
-
-    if selected < offset {
-        offset = selected;
-    } else if selected >= offset + height {
-        offset = selected + 1 - height;
-    }
-
-    offset.min(max)
 }
 
 /// Formats memory in whole mebibytes.
@@ -950,6 +1230,17 @@ mod tests {
                 buffer
                     .cell(Position::new(x, y))
                     .is_some_and(|cell| cell.symbol() == symbol && cell.bg == background)
+            })
+        })
+    }
+
+    fn has_foreground(buffer: &Buffer, symbol: &str, foreground: Color) -> bool {
+        let area = *buffer.area();
+        (area.y..area.bottom()).any(|y| {
+            (area.x..area.right()).any(|x| {
+                buffer
+                    .cell(Position::new(x, y))
+                    .is_some_and(|cell| cell.symbol() == symbol && cell.fg == foreground)
             })
         })
     }
@@ -1222,5 +1513,419 @@ mod tests {
             })
             .count();
         assert_eq!(thumbs, 0, "the scrollbar should be hidden");
+    }
+
+    /// Returns whether every cell of `area` satisfies `rule`.
+    fn every_cell(buffer: &Buffer, area: Rect, rule: impl Fn(Color) -> bool) -> bool {
+        (area.y..area.bottom()).all(|y| {
+            (area.x..area.right()).all(|x| {
+                buffer
+                    .cell(Position::new(x, y))
+                    .is_some_and(|cell| rule(cell.bg))
+            })
+        })
+    }
+
+    #[test]
+    fn should_paint_the_translator_modal_with_the_surface_background() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+        let area = Rect::new(0, 0, 120, 40);
+        let modal = modal_area(area);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(
+            every_cell(&buffer, inset(modal, 1), |bg| bg == SURFACE_BG),
+            "the translator modal is transparent"
+        );
+    }
+
+    #[test]
+    fn should_paint_the_language_list_with_the_surface_background() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+        let target = app.target.clone();
+        app.translator.list = Some(LanguageListState::new(LanguageSlot::Target, &target));
+        let modal = modal_area(Rect::new(0, 0, 120, 40));
+        let (left, _) = translator_panels(modal);
+        let overlay = language_overlay(modal, left);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(
+            every_cell(&buffer, inset(overlay, 1), |bg| bg == SURFACE_BG),
+            "the language list is transparent"
+        );
+    }
+
+    #[test]
+    fn should_paint_the_folder_prompt_with_the_surface_background() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.prompt = Some(Prompt {
+            label: "New watched folder".to_owned(),
+            buffer: String::new(),
+        });
+        let rect = Rect::new(28, 18, 64, 3);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(
+            every_cell(&buffer, inset(rect, 1), |bg| bg == SURFACE_BG),
+            "the prompt is transparent"
+        );
+    }
+
+    #[test]
+    fn should_put_the_full_path_in_the_diff_title() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Diff;
+        app.diff = Some(DiffState::Empty {
+            path: PathBuf::from("/repo/deep/inside/file.txt"),
+        });
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        assert!(text.contains("Diff — /repo/deep/inside/file.txt"), "{text}");
+    }
+
+    #[test]
+    fn should_paint_the_diff_overlay_with_the_surface_background() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Diff;
+        app.diff = Some(DiffState::Empty {
+            path: PathBuf::from("/repo/a.txt"),
+        });
+        let area = Rect::new(0, 0, 120, 40);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(
+            every_cell(&buffer, inset(area, 1), |bg| {
+                matches!(bg, SURFACE_BG | ADDED_BG | REMOVED_BG)
+            }),
+            "the diff overlay is transparent"
+        );
+    }
+
+    #[test]
+    fn should_show_the_full_translator_footer_when_the_modal_is_narrow() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+
+        // Act
+        let small = buffer_text(&render(&mut app, 80, 24));
+        let large = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        for text in [&small, &large] {
+            for hint in [
+                "Enter translate",
+                "ESC close",
+                "V paste",
+                "Y copy",
+                "S source",
+                "T target",
+                "Ctrl+U clear",
+                "Ctrl+C quit",
+            ] {
+                assert!(text.contains(hint), "missing {hint:?} in:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_label_copy_as_y_in_the_result_panel() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        assert!(text.contains("[Y] Copy all"), "missing the copy label");
+        assert!(
+            !text.contains("[C] Copy all"),
+            "the old label is still there"
+        );
+    }
+
+    #[test]
+    fn should_blink_the_cursor_when_half_a_second_passes() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+        let modal = modal_area(Rect::new(0, 0, 120, 40));
+        let (left, _) = translator_panels(modal);
+        let body = panel_body(left);
+
+        // Act
+        app.translator.cursor_on = true;
+        let visible = render(&mut app, 120, 40);
+        app.translator.cursor_on = false;
+        let hidden = render(&mut app, 120, 40);
+
+        // Assert
+        let cursor = Position::new(body.x, body.y);
+        assert!(
+            visible
+                .cell(cursor)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)),
+            "the cursor is not drawn at the placeholder"
+        );
+        assert!(
+            !hidden
+                .cell(cursor)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)),
+            "the cursor did not blink off"
+        );
+    }
+
+    #[test]
+    fn should_put_the_cursor_after_the_last_character_when_the_input_has_text() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+        app.translator.cursor_on = true;
+        app.translator.input = "olá".to_owned();
+        let modal = modal_area(Rect::new(0, 0, 120, 40));
+        let (left, _) = translator_panels(modal);
+        let body = panel_body(left);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert: three characters plus the cursor cell, and no reversed cell
+        // before the text.
+        let cursor = Position::new(body.x + 3, body.y);
+        assert!(
+            buffer
+                .cell(cursor)
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)),
+            "the cursor is not at the end of the text"
+        );
+        assert!(
+            !buffer
+                .cell(Position::new(body.x, body.y))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)),
+            "the cursor is drawn before the text"
+        );
+    }
+
+    #[test]
+    fn should_hide_the_cursor_when_the_language_list_is_open() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.modal = Modal::Translator;
+        app.translator.cursor_on = true;
+        let target = app.target.clone();
+        app.translator.list = Some(LanguageListState::new(LanguageSlot::Target, &target));
+        let modal = modal_area(Rect::new(0, 0, 120, 40));
+        let (left, _) = translator_panels(modal);
+        let body = panel_body(left);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(
+            !buffer
+                .cell(Position::new(body.x, body.y))
+                .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED)),
+            "the cursor is drawn while the list owns the modal"
+        );
+    }
+
+    fn line_with<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
+        text.lines().find(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn should_show_the_shortcut_guide_for_the_focused_pane() {
+        // Arrange
+        let mut app = app_at("/repo");
+        app.focus = Pane::Watched;
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        assert!(
+            text.contains("Shortcuts — Watched files"),
+            "the guide does not follow the focused pane:\n{text}"
+        );
+        assert!(text.contains("folder"));
+    }
+
+    #[test]
+    fn should_follow_the_overlay_when_one_owns_the_keyboard() {
+        // Arrange: a home screen first, so the transition is observable.
+        let mut app = app_at("/repo");
+        app.focus = Pane::GitStatus;
+
+        // Assert
+        assert_eq!(guide_surface(&app), Surface::GitStatus);
+
+        // Act: the diff overlay.
+        app.modal = Modal::Diff;
+
+        // Assert
+        assert_eq!(guide_surface(&app), Surface::Diff);
+
+        // Act: the translator, then its language list.
+        app.modal = Modal::Translator;
+        assert_eq!(guide_surface(&app), Surface::Translator);
+        let target = app.target.clone();
+        app.translator.list = Some(LanguageListState::new(LanguageSlot::Target, &target));
+
+        // Assert
+        assert_eq!(guide_surface(&app), Surface::LanguageList);
+
+        // Act: closing the list and the modal restores the pane.
+        app.translator.list = None;
+        app.modal = Modal::Home;
+
+        // Assert
+        assert_eq!(guide_surface(&app), Surface::GitStatus);
+    }
+
+    #[test]
+    fn should_lay_the_shortcut_guide_out_in_two_columns_when_it_is_wide() {
+        // Arrange
+        let mut app = app_at("/repo");
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        let line = line_with(&text, "↑ ↓ move").expect("the move entry is missing");
+        assert!(
+            line.contains("Home End"),
+            "the second column is missing:\n{line}"
+        );
+    }
+
+    #[test]
+    fn should_lay_the_shortcut_guide_out_in_one_column_when_it_is_narrow() {
+        // Arrange
+        let mut app = app_at("/repo");
+
+        // Act
+        let text = buffer_text(&render(&mut app, 80, 24));
+
+        // Assert
+        let line = line_with(&text, "↑ ↓ move").expect("the move entry is missing");
+        assert!(
+            !line.contains("Home End"),
+            "the guide stayed in two columns:\n{line}"
+        );
+        assert!(text.contains("fold"));
+    }
+
+    #[test]
+    fn should_give_the_shortcut_guide_the_tools_height_at_both_sizes() {
+        // Arrange
+        let sizes = [(120, 40), (80, 24)];
+
+        // Act and Assert
+        for (width, height) in sizes {
+            let layout = home(Rect::new(0, 0, width, height));
+            assert_eq!(layout.shortcuts.height, layout.tools.height);
+            assert_eq!(layout.shortcuts.height, layout.monitor.height);
+            assert!(!overlaps(layout.shortcuts, layout.git_log));
+        }
+    }
+
+    #[test]
+    fn should_show_the_shortcut_guide_below_the_git_log_at_both_sizes() {
+        // Arrange
+        let mut app = app_at("/repo");
+
+        // Act
+        let large = buffer_text(&render(&mut app, 120, 40));
+        let small = buffer_text(&render(&mut app, 80, 24));
+
+        // Assert
+        for text in [&large, &small] {
+            assert!(text.contains("Shortcuts — File tree"), "{text}");
+        }
+    }
+
+    #[test]
+    fn should_render_a_long_watched_path_in_at_most_three_lines() {
+        // Arrange
+        let mut app = app_at("/repo");
+        let deep = format!("/repo/{}", "segment/".repeat(20) + "file.rs");
+        app.watched = vec![PathBuf::from(&deep)];
+        app.watched_state = LoadState::Ready(());
+
+        // Act
+        let text = buffer_text(&render(&mut app, 120, 40));
+
+        // Assert
+        let wrapped: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("segment/"))
+            .collect();
+        assert_eq!(wrapped.len(), 3, "expected three wrapped lines:\n{text}");
+        assert!(
+            wrapped[2].contains('…'),
+            "the third line is not truncated:\n{}",
+            wrapped[2]
+        );
+    }
+
+    #[test]
+    fn should_mark_a_modified_watched_file_in_yellow() {
+        // Arrange
+        let mut app = app_at("/repo");
+        let path = PathBuf::from("/repo/src/main.rs");
+        app.watched = vec![path.clone()];
+        app.watched_state = LoadState::Ready(());
+        app.watched_changes.insert(path, ChangeMark::Modified);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+        // Assert
+        assert!(has_foreground(&buffer, "●", Color::Yellow));
+        assert!(has_foreground(&buffer, "M", Color::Yellow));
+        assert!(
+            buffer_text(&buffer).contains("src/main.rs"),
+            "the path is not relative"
+        );
+    }
+
+    #[test]
+    fn should_mark_a_created_watched_file_in_green() {
+        // Arrange
+        let mut app = app_at("/repo");
+        let path = PathBuf::from("/repo/src/new.rs");
+        app.watched = vec![path.clone()];
+        app.watched_state = LoadState::Ready(());
+        app.watched_changes.insert(path, ChangeMark::Created);
+
+        // Act
+        let buffer = render(&mut app, 120, 40);
+
+        // Assert
+        assert!(has_foreground(&buffer, "●", Color::Green));
+        assert!(has_foreground(&buffer, "N", Color::Green));
     }
 }

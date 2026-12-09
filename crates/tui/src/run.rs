@@ -69,7 +69,7 @@ impl Runtime {
     ///
     /// `q` exits 0, `Ctrl-C` exits 130, a signal follows the shell convention,
     /// and an unrecoverable terminal failure exits 1 (D50).
-    pub fn run(self) -> i32 {
+    pub fn run(mut self) -> i32 {
         install_panic_hook();
 
         let mut terminal = match enter_terminal() {
@@ -85,20 +85,25 @@ impl Runtime {
 
         let repo_root = self.app.repo_root.clone();
         let watch_root = self.app.watch_root().to_path_buf();
+        let repo_watch_needed = repo_root != watch_root;
 
         let worker = spawn_worker(
             Arc::clone(&self.catalog),
             Arc::clone(&self.git),
             Arc::clone(&self.translator),
             Arc::clone(&self.watcher),
-            repo_root,
+            repo_root.clone(),
             action_rx,
             message_tx.clone(),
         );
 
         let _ = action_tx.send(Action::LoadTree);
         let _ = action_tx.send(Action::StartWatch(watch_root));
+        if repo_watch_needed {
+            let _ = action_tx.send(Action::StartRepoWatch(repo_root));
+        }
         let _ = action_tx.send(Action::RefreshGit);
+        self.app.mark_initial_refreshes();
 
         spawn_timer(message_tx.clone());
         spawn_signals(message_tx.clone());
@@ -222,6 +227,7 @@ fn spawn_worker(
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut active: Option<ActiveWatch> = None;
+        let mut repo_active: Option<ActiveWatch> = None;
 
         while let Ok(action) = actions.recv() {
             match action {
@@ -264,6 +270,28 @@ fn spawn_worker(
                     {
                         break;
                     }
+                }
+                Action::StartRepoWatch(root) => {
+                    let (event_tx, event_rx) = mpsc::channel();
+                    let Ok(handle) = watcher.watch(&root, event_tx) else {
+                        // The 5 s poll still keeps `[1]` current; the extra
+                        // watch only shortens the delay (D76).
+                        continue;
+                    };
+
+                    if let Some(active) = repo_active.take() {
+                        active.stop();
+                    }
+
+                    let forward = messages.clone();
+                    let forwarder = thread::spawn(move || {
+                        for event in event_rx {
+                            if forward.send(Message::RepoWatch(event)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    repo_active = Some(ActiveWatch { handle, forwarder });
                 }
                 Action::StartWatch(root) => {
                     let (event_tx, event_rx) = mpsc::channel();
