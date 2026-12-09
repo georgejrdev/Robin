@@ -7,6 +7,6 @@ description = "A terminal workbench over a repository."
 
 [dependencies]
 crossterm = "=0.29.0"
-robin-adapters = { path = "../adapters", version = "0.1.0" }
+robin-adapters = { path = "../adapters", version = "0.2.0" }
 robin-core.workspace = true
-robin-tui = { path = "../tui", version = "0.1.0" }
+robin-tui = { path = "../tui", version = "0.2.0" }
